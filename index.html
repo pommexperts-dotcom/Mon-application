@@ -1,0 +1,3119 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PommExperts Cloud - Spécialiste de produits Apple Québec</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
+        
+        * { font-family: 'Inter', sans-serif; }
+        
+        .gradient-bg { background: linear-gradient(135deg, #DC2626 0%, #1E3A8A 100%); }
+        .gradient-text { 
+            background: linear-gradient(135deg, #DC2626 0%, #1E3A8A 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        
+        .card-hover { transition: all 0.3s ease; cursor: pointer; }
+        .card-hover:hover { transform: translateY(-4px); box-shadow: 0 20px 40px rgba(0,0,0,0.15); }
+        
+        .btn-primary {
+            background: linear-gradient(135deg, #DC2626 0%, #1E3A8A 100%);
+            transition: all 0.3s ease;
+        }
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 25px rgba(220, 38, 38, 0.4);
+        }
+        
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateY(-20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        
+        .animate-slide { animation: slideIn 0.3s ease-out; }
+        
+        @media print {
+            body * { visibility: hidden; }
+            .print-area, .print-area * { visibility: visible; }
+            .print-area { position: absolute; left: 0; top: 0; width: 100%; }
+        }
+        
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 0.375rem 0.75rem;
+            border-radius: 9999px;
+            font-size: 0.875rem;
+            font-weight: 600;
+        }
+        
+        .modal-backdrop {
+            background: rgba(0, 0, 0, 0.5);
+            backdrop-filter: blur(4px);
+        }
+        
+        .auto-calculated {
+            background-color: #e8f5e9 !important;
+        }
+        
+        .loader {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #DC2626;
+            border-radius: 50%;
+            width: 50px;
+            height: 50px;
+            animation: spin 1s linear infinite;
+            margin: 20px auto;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="bg-gray-50">
+    <div id="app"></div>
+
+    <script>
+        // ========== CONFIGURATION SUPABASE ==========
+        const SUPABASE_URL = 'https://ggecvlcrzlntlpekcpjz.supabase.co';
+        const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdnZWN2bGNyemxudGxwZWtjcGp6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njc4NDQwODYsImV4cCI6MjA4MzQyMDA4Nn0.F3pS_Y03aX2cLZNKyRzEMwmFoItpLtbHXsSK0kqV1X8';
+        const GOOGLE_PLACE_ID = 'ChIJ83tcVjuWuEwR9Ps14xkoRLw1995';
+        const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+        // ========== VARIABLES GLOBALES ==========
+        let utilisateurActuel = null;
+        let clients = [];
+        let reparations = [];
+        let commandes = [];
+        let inventaire = [];
+        let utilisateurs = [];
+        let logsActivite = [];
+        
+        let currentPage = 'dashboard';
+        let modalOpen = null;
+        let modeKanban = false; // Vue Kanban ou Liste pour les réparations
+        let avis = []; // Liste des avis clients
+        let searchTerm = '';
+        let filtreClientId = null;
+        let prixSuggere = null;
+        let isLoading = false;
+
+        // ========== SYSTÈME DE LOGS ==========
+        async function obtenirIP() {
+            try {
+                const response = await fetch('https://api.ipify.org?format=json');
+                const data = await response.json();
+                return data.ip || 'IP_INCONNUE';
+            } catch (e) {
+                return 'IP_INCONNUE';
+            }
+        }
+
+        async function enregistrerLog(activite, utilisateur, succes, details) {
+            try {
+                const ip = await obtenirIP();
+                await sb.from('logs_activite').insert({
+                    adresse_ip: ip,
+                    activite: activite,
+                    utilisateur: utilisateur || null,
+                    succes: succes,
+                    details: details || null
+                });
+                console.log('📋 Log:', activite);
+            } catch (e) {
+                console.error('Erreur log:', e);
+            }
+        }
+
+        async function chargerLogs() {
+            try {
+                const { data } = await sb.from('logs_activite')
+                    .select('*')
+                    .order('date_heure', { ascending: false })
+                    .limit(200);
+                logsActivite = data || [];
+            } catch (e) {
+                console.error('Erreur chargement logs:', e);
+            }
+        }
+
+        // ========== LISTES PRÉ-ENREGISTRÉES ==========
+        let TYPES_APPAREILS = [
+            'iPad', 'iPhone',
+            'Macbook', 'iMac',  'Autres',
+        ];
+
+        let MODELES = [
+            'iPhone 15 Pro Max', 'iPhone 15 Pro', 'iPhone 15', 'iPhone 14 Pro Max',
+            'iPhone 14 Pro', 'iPhone 14', 'iPhone 13 Pro Max', 'iPhone 13 Pro', 'iPhone 13',
+            'iPhone 12 Pro Max', 'iPhone 12 Pro', 'iPhone 12', 'iPhone 11 Pro Max',
+            'iPhone 11 Pro', 'iPhone 11', 'iPhone SE (2022)', 'iPhone SE (2020)',
+            'Galaxy S24 Ultra', 'Galaxy S24+', 'Galaxy S24', 'Galaxy S23 Ultra',
+            'Galaxy S23+', 'Galaxy S23', 'Galaxy S22 Ultra', 'Galaxy S22+', 'Galaxy S22',
+            'Galaxy S21 Ultra', 'Galaxy S21+', 'Galaxy S21', 'Galaxy A54', 'Galaxy A52',
+            'Galaxy A34', 'Pixel 8 Pro', 'Pixel 8', 'Pixel 7 Pro', 'Pixel 7', 'Autre'
+        ];
+
+        let PROBLEMES_COURANTS = [
+            'Écran fissuré', 'Écran cassé', 'Écran noir', 'Ne s\'allume plus', 'Ne charge plus',
+            'Problème de batterie', 'Bouton power défectueux', 'Bouton home défectueux',
+            'Connecteur de charge défectueux', 'Problème de haut-parleur', 'Problème de microphone',
+            'Caméra défectueuse', 'Problème de réseau', 'Problème WiFi', 'Problème Bluetooth',
+            'Surchauffe', 'Oxydation / Dégât d\'eau', 'Vitre arrière cassée', 'Problème tactile', 'Autre'
+        ];
+
+        let CATEGORIES_PIECES = [
+            'Écrans', 'Batteries', 'Connecteurs', 'Vitres', 'Caméras', 'Haut-parleurs', 'Autre'
+        ];
+
+        // Taux de taxes Québec
+        const TAUX_TPS = 0.05;
+        const TAUX_TVQ = 0.09975;
+
+        // ========== CHARGEMENT DES DONNÉES ==========
+        async function chargerDonnees() {
+            isLoading = true;
+            render();
+            
+            try {
+                const [c, r, cmd, inv, u, av] = await Promise.all([
+                    sb.from('clients').select('*').order('id', { ascending: false }),
+                    sb.from('reparations').select('*').order('id', { ascending: false }),
+                    sb.from('commandes').select('*').order('id', { ascending: false }),
+                    sb.from('inventaire').select('*').order('nom'),
+                    sb.from('utilisateurs').select('*'),
+                    sb.from('avis').select('*').order('date_creation', { ascending: false })
+                ]);
+                
+                clients = c.data || [];
+                reparations = r.data || [];
+                commandes = cmd.data || [];
+                inventaire = inv.data || [];
+                utilisateurs = u.data || [];
+                avis = av.data || [];
+                
+                // Charger les logs si propriétaire
+                if (utilisateurActuel && utilisateurActuel.role === 'proprietaire') {
+                    await chargerLogs();
+                }
+                
+                const lists = await sb.from('listes').select('*').maybeSingle();
+                if (lists.data) {
+                    if (lists.data.types_appareils) TYPES_APPAREILS = lists.data.types_appareils;
+                    if (lists.data.modeles) MODELES = lists.data.modeles;
+                    if (lists.data.problemes) PROBLEMES_COURANTS = lists.data.problemes;
+                    if (lists.data.categories_pieces) CATEGORIES_PIECES = lists.data.categories_pieces;
+                }
+            } catch (e) {
+                console.error('Erreur chargement:', e);
+            }
+            
+            isLoading = false;
+            render();
+        }
+
+        async function sauvegarderListes() {
+            try {
+                console.log('💾 Sauvegarde des listes...');
+                console.log('Types:', TYPES_APPAREILS);
+                console.log('Modèles:', MODELES);
+                console.log('Problèmes:', PROBLEMES_COURANTS);
+                console.log('Catégories:', CATEGORIES_PIECES);
+                
+                const { data: existing } = await sb.from('listes').select('*').maybeSingle();
+                
+                const payload = {
+                    types_appareils: TYPES_APPAREILS,
+                    modeles: MODELES,
+                    problemes: PROBLEMES_COURANTS,
+                    categories_pieces: CATEGORIES_PIECES
+                };
+                
+                if (existing) {
+                    console.log('📝 Mise à jour de la liste existante (ID:', existing.id, ')');
+                    const { error } = await sb.from('listes').update(payload).eq('id', existing.id);
+                    if (error) throw error;
+                } else {
+                    console.log('➕ Création d\'une nouvelle liste');
+                    const { error } = await sb.from('listes').insert([payload]);
+                    if (error) throw error;
+                }
+                
+                console.log('✅ Listes sauvegardées avec succès!');
+            } catch (e) {
+                console.error('❌ Erreur sauvegarde listes:', e);
+                alert('❌ Erreur lors de la sauvegarde: ' + e.message);
+            }
+        }
+
+        // ========== AUTHENTIFICATION ==========
+        async function login(username, password) {
+            isLoading = true;
+            render();
+            
+            try {
+                const { data: user, error } = await sb
+                    .from('utilisateurs')
+                    .select('*')
+                    .eq('username', username)
+                    .eq('password', password)
+                    .single();
+                
+                if (error || !user) {
+                    await enregistrerLog('CONNEXION ÉCHOUÉE', username, false, 'Identifiants incorrects');
+                    alert('❌ Nom d\'utilisateur ou mot de passe incorrect');
+                    isLoading = false;
+                    render();
+                    return false;
+                }
+                
+                await enregistrerLog('CONNEXION RÉUSSIE', username, true, 'Role: ' + user.role);
+                utilisateurActuel = user;
+                localStorage.setItem('pe_user_id', user.id);
+                await chargerDonnees();
+                currentPage = 'dashboard';
+                isLoading = false;
+                render();
+                return true;
+            } catch (e) {
+                console.error('Erreur login:', e);
+                await enregistrerLog('ERREUR CONNEXION', username, false, e.message);
+                alert('❌ Erreur de connexion');
+                isLoading = false;
+                render();
+                return false;
+            }
+        }
+
+        async function autoLogin() {
+            const userId = localStorage.getItem('pe_user_id');
+            if (!userId) return false;
+            
+            isLoading = true;
+            render();
+            
+            try {
+                const { data: user, error } = await sb
+                    .from('utilisateurs')
+                    .select('*')
+                    .eq('id', parseInt(userId))
+                    .single();
+                
+                if (error || !user) {
+                    localStorage.removeItem('pe_user_id');
+                    isLoading = false;
+                    render();
+                    return false;
+                }
+                
+                utilisateurActuel = user;
+                await chargerDonnees();
+                isLoading = false;
+                render();
+                return true;
+            } catch (e) {
+                console.error('Erreur auto-login:', e);
+                localStorage.removeItem('pe_user_id');
+                isLoading = false;
+                render();
+                return false;
+            }
+        }
+
+        async function logout() {
+            const nomUtilisateur = utilisateurActuel ? utilisateurActuel.username : 'Inconnu';
+            await enregistrerLog('DÉCONNEXION', nomUtilisateur, true, null);
+            localStorage.removeItem('pe_user_id');
+            utilisateurActuel = null;
+            clients = [];
+            reparations = [];
+            commandes = [];
+            inventaire = [];
+            utilisateurs = [];
+            currentPage = 'dashboard';
+            render();
+        }
+
+        function estProprietaire() {
+            return utilisateurActuel && utilisateurActuel.role === 'proprietaire';
+        }
+
+        function handleLogin(form) {
+            login(form.username.value, form.password.value);
+        }
+
+        // ========== GESTION CLIENTS ==========
+        async function ajouterClient(form) {
+            try {
+                const { data, error } = await sb.from('clients').insert([{
+                    nom: form.nom.value,
+                    telephone: form.telephone.value,
+                    email: form.email ? form.email.value : '',
+                    adresse: form.adresse ? form.adresse.value : '',
+                    creer_par: utilisateurActuel.id,
+                    creer_par_nom: utilisateurActuel.nom
+                }]).select().single();
+                
+                if (error) throw error;
+                
+                await enregistrerLog('AJOUT CLIENT', utilisateurActuel.username, true, 'Client: ' + form.nom.value);
+                clients.unshift(data);
+                modalOpen = null;
+                render();
+                alert('✅ Client ajouté avec succès!');
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('AJOUT CLIENT ÉCHOUÉ', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur lors de l\'ajout du client');
+            }
+        }
+
+        async function supprimerClient(id) {
+            const client = clients.find(c => c.id === id);
+            
+            if (!estProprietaire()) {
+                await enregistrerLog('TENTATIVE SUPPRESSION CLIENT', utilisateurActuel.username, false, 'Accès refusé - Client: ' + (client ? client.nom : id));
+                alert('❌ Seul le propriétaire peut supprimer des clients');
+                return;
+            }
+            
+            const repsClient = reparations.filter(r => r.client_id === id);
+            if (repsClient.length > 0) {
+                await enregistrerLog('SUPPRESSION CLIENT REFUSÉE', utilisateurActuel.username, false, 'Client a des réparations - ' + client.nom);
+                alert('❌ Impossible : Ce client a ' + repsClient.length + ' réparation(s) enregistrée(s)');
+                return;
+            }
+            
+            if (!confirm('Supprimer ce client définitivement ?')) return;
+            
+            try {
+                const { error } = await sb.from('clients').delete().eq('id', id);
+                if (error) throw error;
+                
+                await enregistrerLog('SUPPRESSION CLIENT', utilisateurActuel.username, true, 'Client supprimé: ' + client.nom);
+                clients = clients.filter(c => c.id !== id);
+                render();
+                alert('✅ Client supprimé');
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('SUPPRESSION CLIENT ÉCHOUÉE', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur lors de la suppression');
+            }
+        }
+
+        function voirReparationsClient(clientId) {
+            filtreClientId = clientId;
+            currentPage = 'reparations';
+            render();
+        }
+
+        // ========== GESTION RÉPARATIONS ==========
+        function genererNumeroReparation() {
+            const date = new Date();
+            const dateStr = date.getFullYear() + 
+                String(date.getMonth() + 1).padStart(2, '0') + 
+                String(date.getDate()).padStart(2, '0');
+            const repsAujourdhui = reparations.filter(r => {
+                return r.numero_reparation && r.numero_reparation.includes(dateStr);
+            });
+            const numero = String(repsAujourdhui.length + 1).padStart(3, '0');
+            return 'REP-' + dateStr + '-' + numero;
+        }
+
+        async function ajouterReparation(form) {
+            try {
+                const fraisDiagnostic = parseFloat(form.fraisDiagnostic.value) || 0;
+                const prixTotal = parseFloat(form.prix.value) || 0;
+                const prixFinal = Math.max(0, prixTotal - fraisDiagnostic);
+                const numeroRep = genererNumeroReparation();
+                
+                const reparationData = {
+                    numero_reparation: numeroRep,
+                    client_id: parseInt(form.clientId.value),
+                    type_appareil: form.appareil.value,
+                    modele: form.modele.value,
+                    imei: form.imei?.value || '',
+                    probleme: form.probleme.value,
+                    diagnostic: form.diagnostic?.value || '',
+                    frais_diagnostic: fraisDiagnostic,
+                    prix: prixFinal,
+                    prix_original: prixTotal,
+                    statut: 'Reçu',
+                    paye: false,
+                    date_entree: form.dateEntree?.value || new Date().toISOString().split('T')[0],
+                    date_sortie: form.dateSortie?.value || null,
+                    notes: form.notes?.value || '',
+                    creer_par: utilisateurActuel.id,
+                    creer_par_nom: utilisateurActuel.nom
+                };
+                
+                console.log('📤 Tentative de création de réparation:', reparationData);
+                
+                const { data, error } = await sb.from('reparations').insert([reparationData]).select().single();
+                
+                if (error) {
+                    console.error('❌ Erreur Supabase:', error);
+                    throw new Error(error.message || JSON.stringify(error));
+                }
+                
+                if (!data) {
+                    throw new Error('Aucune donnée retournée par Supabase');
+                }
+                
+                console.log('✅ Réparation créée avec succès:', data);
+                await enregistrerLog('AJOUT RÉPARATION', utilisateurActuel.username, true, 'Réparation: ' + numeroRep + ' - Client ID: ' + form.clientId.value);
+                reparations.unshift(data);
+                modalOpen = null;
+                prixSuggere = null;
+                render();
+                alert('✅ Réparation créée: ' + numeroRep);
+            } catch (e) {
+                console.error('❌ ERREUR COMPLÈTE:', e);
+                await enregistrerLog('AJOUT RÉPARATION ÉCHOUÉ', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur: ' + e.message + '\n\nOuvrez la Console (F12) pour plus de détails');
+            }
+        }
+
+        async function changerStatut(id, nouveauStatut) {
+            const rep = reparations.find(r => r.id === id);
+            if (!rep) return;
+            
+            try {
+                const updates = { statut: nouveauStatut };
+                if (nouveauStatut === 'Livré') {
+                    updates.date_livraison = new Date().toISOString();
+                }
+                
+                const { error } = await sb.from('reparations').update(updates).eq('id', id);
+                if (error) throw error;
+                
+                await enregistrerLog('CHANGEMENT STATUT', utilisateurActuel.username, true, 'Réparation ' + rep.numero_reparation + ': ' + rep.statut + ' → ' + nouveauStatut);
+                rep.statut = nouveauStatut;
+                if (nouveauStatut === 'Livré') rep.date_livraison = updates.date_livraison;
+                render();
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('CHANGEMENT STATUT ÉCHOUÉ', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur');
+            }
+        }
+
+        async function marquerPaye(id) {
+            const rep = reparations.find(r => r.id === id);
+            if (!rep) return;
+            
+            try {
+                const { error } = await sb.from('reparations').update({
+                    paye: true,
+                    date_paiement: new Date().toISOString(),
+                    date_sortie: new Date().toISOString().split('T')[0]
+                }).eq('id', id);
+                
+                if (error) throw error;
+                
+                await enregistrerLog('PAIEMENT MARQUÉ', utilisateurActuel.username, true, 'Réparation: ' + rep.numero_reparation);
+                rep.paye = true;
+                rep.date_paiement = new Date().toISOString();
+                rep.date_sortie = new Date().toISOString().split('T')[0];
+                render();
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('PAIEMENT MARQUÉ ÉCHOUÉ', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur');
+            }
+        }
+
+        async function supprimerReparation(id) {
+            const rep = reparations.find(r => r.id === id);
+            
+            if (!estProprietaire()) {
+                await enregistrerLog('TENTATIVE SUPPRESSION RÉPARATION', utilisateurActuel.username, false, 'Accès refusé - Réparation: ' + (rep ? rep.numero_reparation : id));
+                alert('❌ Seul le propriétaire peut supprimer des réparations');
+                return;
+            }
+            
+            if (!confirm('Supprimer cette réparation ?')) return;
+            
+            try {
+                const { error } = await sb.from('reparations').delete().eq('id', id);
+                if (error) throw error;
+                
+                await enregistrerLog('SUPPRESSION RÉPARATION', utilisateurActuel.username, true, 'Réparation supprimée: ' + (rep ? rep.numero_reparation : id));
+                reparations = reparations.filter(r => r.id !== id);
+                render();
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('SUPPRESSION RÉPARATION ÉCHOUÉE', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur lors de la suppression');
+            }
+        }
+
+        // ========== GESTION INVENTAIRE ==========
+        
+        // Générer toutes les catégories pour un modèle
+        async function genererToutesCategoriesPourModele(modele, fournisseur) {
+            if (!modele) {
+                alert('❌ Veuillez sélectionner un modèle');
+                return;
+            }
+            
+            if (!confirm('Créer automatiquement une pièce pour CHAQUE catégorie du modèle "' + modele + '" ?\n\n' + CATEGORIES_PIECES.length + ' pièces seront créées (quantité et prix à 0).')) {
+                return;
+            }
+            
+            try {
+                const pieces = [];
+                
+                for (let categorie of CATEGORIES_PIECES) {
+                    // Vérifier si existe déjà
+                    const existe = inventaire.find(p => p.nom === modele && p.categorie === categorie);
+                    if (!existe) {
+                        pieces.push({
+                            nom: modele,
+                            quantite: 0,
+                            seuil: 1,
+                            prix: 0,
+                            categorie: categorie,
+                            fournisseur: fournisseur || '',
+                            creer_par: utilisateurActuel.id,
+                            creer_par_nom: utilisateurActuel.nom
+                        });
+                    }
+                }
+                
+                if (pieces.length === 0) {
+                    alert('ℹ️ Toutes les catégories existent déjà pour ce modèle');
+                    return;
+                }
+                
+                const { data, error } = await sb.from('inventaire').insert(pieces).select();
+                
+                if (error) throw error;
+                
+                await enregistrerLog('GÉNÉRATION AUTOMATIQUE PIÈCES', utilisateurActuel.username, true, pieces.length + ' pièces créées pour ' + modele);
+                
+                data.forEach(piece => inventaire.push(piece));
+                inventaire.sort((a, b) => a.nom.localeCompare(b.nom));
+                
+                alert('✅ ' + pieces.length + ' pièce(s) créée(s) pour "' + modele + '" !\n\nModifiez maintenant les quantités et prix.');
+                modalOpen = null;
+                render();
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('GÉNÉRATION PIÈCES ÉCHOUÉE', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur : ' + e.message);
+            }
+        }
+        
+        // Générer une catégorie pour tous les modèles
+        async function genererCategoriesPourTousModeles(categorie) {
+            if (!categorie) return;
+            
+            try {
+                const pieces = [];
+                
+                for (let modele of MODELES) {
+                    // Vérifier si existe déjà
+                    const existe = inventaire.find(p => p.nom === modele && p.categorie === categorie);
+                    if (!existe) {
+                        pieces.push({
+                            nom: modele,
+                            quantite: 0,
+                            seuil: 1,
+                            prix: 0,
+                            categorie: categorie,
+                            fournisseur: '',
+                            creer_par: utilisateurActuel.id,
+                            creer_par_nom: utilisateurActuel.nom
+                        });
+                    }
+                }
+                
+                if (pieces.length === 0) {
+                    return; // Toutes existent déjà
+                }
+                
+                const { data, error } = await sb.from('inventaire').insert(pieces).select();
+                
+                if (error) throw error;
+                
+                await enregistrerLog('GÉNÉRATION AUTO NOUVELLE CATÉGORIE', utilisateurActuel.username, true, pieces.length + ' pièces créées pour catégorie "' + categorie + '"');
+                
+                data.forEach(piece => inventaire.push(piece));
+                inventaire.sort((a, b) => a.nom.localeCompare(b.nom));
+                
+                alert('✅ ' + pieces.length + ' pièce(s) créée(s) automatiquement pour la nouvelle catégorie "' + categorie + '" !\n\nModifiez les quantités et prix dans l\'inventaire.');
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('GÉNÉRATION CATÉGORIE ÉCHOUÉE', utilisateurActuel.username, false, e.message);
+            }
+        }
+        
+        async function ajouterPiece(form) {
+            try {
+                const { data, error } = await sb.from('inventaire').insert([{
+                    nom: form.nom.value,
+                    quantite: parseInt(form.quantite.value),
+                    seuil: 1,
+                    prix: parseFloat(form.prix.value),
+                    categorie: form.categorie.value,
+                    fournisseur: form.fournisseur?.value || '',
+                    creer_par: utilisateurActuel.id,
+                    creer_par_nom: utilisateurActuel.nom
+                }]).select().single();
+                
+                if (error) throw error;
+                
+                await enregistrerLog('AJOUT PIÈCE INVENTAIRE', utilisateurActuel.username, true, 'Pièce: ' + form.nom.value + ' (Qté: ' + form.quantite.value + ')');
+                inventaire.push(data);
+                inventaire.sort((a, b) => a.nom.localeCompare(b.nom));
+                modalOpen = null;
+                render();
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('AJOUT PIÈCE ÉCHOUÉ', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur lors de l\'ajout');
+            }
+        }
+
+        async function modifierQuantite(id, delta) {
+            const piece = inventaire.find(p => p.id === id);
+            if (!piece) return;
+            
+            const newQty = Math.max(0, piece.quantite + delta);
+            
+            try {
+                const { error } = await sb.from('inventaire').update({ quantite: newQty }).eq('id', id);
+                if (error) throw error;
+                
+                piece.quantite = newQty;
+                render();
+            } catch (e) {
+                console.error(e);
+                alert('❌ Erreur');
+            }
+        }
+
+        async function modifierPrix(id) {
+            const piece = inventaire.find(p => p.id === id);
+            if (!piece) return;
+            
+            const nouveauPrix = prompt('Nouveau prix pour "' + piece.nom + ' - ' + piece.categorie + '" :', piece.prix);
+            
+            if (nouveauPrix === null) return; // Annulé
+            
+            const prix = parseFloat(nouveauPrix);
+            
+            if (isNaN(prix) || prix < 0) {
+                alert('❌ Prix invalide');
+                return;
+            }
+            
+            try {
+                const { error } = await sb.from('inventaire').update({ prix: prix }).eq('id', id);
+                if (error) throw error;
+                
+                await enregistrerLog('MODIFICATION PRIX PIÈCE', utilisateurActuel.username, true, piece.nom + ' - ' + piece.categorie + ': ' + piece.prix + '$ → ' + prix + '$');
+                piece.prix = prix;
+                render();
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('MODIFICATION PRIX ÉCHOUÉE', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur lors de la modification');
+            }
+        }
+
+        async function supprimerPiece(id) {
+            const piece = inventaire.find(p => p.id === id);
+            if (!piece) return;
+            
+            if (!confirm('Supprimer "' + piece.nom + ' - ' + piece.categorie + '" de l\'inventaire ?\n\nCette action est irréversible.')) {
+                return;
+            }
+            
+            try {
+                const { error } = await sb.from('inventaire').delete().eq('id', id);
+                if (error) throw error;
+                
+                await enregistrerLog('SUPPRESSION PIÈCE INVENTAIRE', utilisateurActuel.username, true, 'Pièce supprimée: ' + piece.nom + ' - ' + piece.categorie);
+                inventaire = inventaire.filter(p => p.id !== id);
+                render();
+                alert('✅ Pièce supprimée');
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('SUPPRESSION PIÈCE ÉCHOUÉE', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur lors de la suppression');
+            }
+        }
+
+        // ========== GESTION COMMANDES ==========
+        async function ajouterCommande(form) {
+            try {
+                const prixTTC = parseFloat(form.prixTTC.value) || 0;
+                const facteurTotal = 1.05 * 1.09975;
+                const prixHT = prixTTC / facteurTotal;
+                const tps = prixHT * TAUX_TPS;
+                const tvq = (prixHT + tps) * TAUX_TVQ;
+                
+                const { data, error } = await sb.from('commandes').insert([{
+                    numero_commande: form.numeroCommande.value || ('CMD-' + Date.now()),
+                    jour: form.jour.value,
+                    date: form.date.value,
+                    prix_ht: prixHT,
+                    tps: tps,
+                    tvq: tvq,
+                    prix_ttc: prixTTC,
+                    creer_par: utilisateurActuel.id,
+                    creer_par_nom: utilisateurActuel.nom
+                }]).select().single();
+                
+                if (error) throw error;
+                
+                await enregistrerLog('AJOUT COMMANDE', utilisateurActuel.username, true, 'Commande: ' + (form.numeroCommande.value || 'CMD-' + Date.now()) + ' - Montant: ' + prixTTC.toFixed(2) + '$');
+                commandes.unshift(data);
+                modalOpen = null;
+                render();
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('AJOUT COMMANDE ÉCHOUÉ', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur lors de l\'ajout');
+            }
+        }
+
+        async function supprimerCommande(id) {
+            const cmd = commandes.find(c => c.id === id);
+            if (!estProprietaire()) {
+                await enregistrerLog('TENTATIVE SUPPRESSION COMMANDE', utilisateurActuel.username, false, 'Accès refusé - Commande: ' + (cmd ? cmd.numero_commande : id));
+                alert('❌ Seul le propriétaire peut supprimer des commandes');
+                return;
+            }
+            
+            if (!confirm('Supprimer cette commande ?')) return;
+            
+            try {
+                const { error } = await sb.from('commandes').delete().eq('id', id);
+                if (error) throw error;
+                
+                commandes = commandes.filter(c => c.id !== id);
+                render();
+            } catch (e) {
+                console.error(e);
+                alert('❌ Erreur');
+            }
+        }
+
+        function calculerDepuisTTC() {
+            const prixTTCInput = document.getElementById('prixTTC');
+            const prixHTInput = document.getElementById('prixHT');
+            const tpsInput = document.getElementById('tps');
+            const tvqInput = document.getElementById('tvq');
+
+            if (!prixTTCInput) return;
+
+            const prixTTC = parseFloat(prixTTCInput.value) || 0;
+            const facteurTotal = 1.05 * 1.09975;
+            const prixHT = prixTTC / facteurTotal;
+            const tps = prixHT * TAUX_TPS;
+            const tvq = (prixHT + tps) * TAUX_TVQ;
+
+            if (prixHTInput) prixHTInput.value = prixHT.toFixed(2);
+            if (tpsInput) tpsInput.value = tps.toFixed(2);
+            if (tvqInput) tvqInput.value = tvq.toFixed(2);
+        }
+
+        // ========== GESTION UTILISATEURS ==========
+        async function ajouterUtilisateur(form) {
+            if (!estProprietaire()) {
+                await enregistrerLog('TENTATIVE AJOUT UTILISATEUR', utilisateurActuel.username, false, 'Accès refusé');
+                alert('❌ Seul le propriétaire peut ajouter des utilisateurs');
+                return;
+            }
+            
+            try {
+                const { data, error } = await sb.from('utilisateurs').insert([{
+                    nom: form.nom.value,
+                    username: form.username.value,
+                    password: form.password.value,
+                    role: form.role.value
+                }]).select().single();
+                
+                if (error) throw error;
+                
+                await enregistrerLog('AJOUT UTILISATEUR', utilisateurActuel.username, true, 'Nouvel utilisateur: ' + form.username.value + ' (Role: ' + form.role.value + ')');
+                utilisateurs.push(data);
+                modalOpen = null;
+                render();
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('AJOUT UTILISATEUR ÉCHOUÉ', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur lors de l\'ajout');
+            }
+        }
+
+        async function supprimerUtilisateur(id) {
+            const user = utilisateurs.find(u => u.id === id);
+            
+            if (!estProprietaire()) {
+                await enregistrerLog('TENTATIVE SUPPRESSION UTILISATEUR', utilisateurActuel.username, false, 'Accès refusé - Utilisateur: ' + (user ? user.username : id));
+                alert('❌ Seul le propriétaire peut supprimer des utilisateurs');
+                return;
+            }
+            
+            if (id === 1) {
+                await enregistrerLog('TENTATIVE SUPPRESSION PROPRIÉTAIRE', utilisateurActuel.username, false, 'Protection compte principal');
+                alert('❌ Impossible de supprimer le compte propriétaire principal');
+                return;
+            }
+            
+            if (!confirm('Supprimer cet utilisateur ?')) return;
+            
+            try {
+                const { error } = await sb.from('utilisateurs').delete().eq('id', id);
+                if (error) throw error;
+                
+                await enregistrerLog('SUPPRESSION UTILISATEUR', utilisateurActuel.username, true, 'Utilisateur supprimé: ' + (user ? user.username : id));
+                utilisateurs = utilisateurs.filter(u => u.id !== id);
+                render();
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('SUPPRESSION UTILISATEUR ÉCHOUÉE', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur');
+            }
+        }
+
+        async function modifierMotDePasse(userId, username) {
+            const nouveauMdp = prompt('Nouveau mot de passe pour ' + username + ' :');
+            
+            if (!nouveauMdp) return;
+            
+            if (nouveauMdp.length < 4) {
+                alert('❌ Le mot de passe doit contenir au moins 4 caractères');
+                return;
+            }
+            
+            if (!confirm('Confirmer le changement de mot de passe pour ' + username + ' ?')) return;
+            
+            try {
+                const { error } = await sb.from('utilisateurs').update({
+                    password: nouveauMdp
+                }).eq('id', userId);
+                
+                if (error) throw error;
+                
+                const user = utilisateurs.find(u => u.id === userId);
+                if (user) user.password = nouveauMdp;
+                
+                await enregistrerLog('MODIFICATION MOT DE PASSE', utilisateurActuel.username, true, 'Utilisateur: ' + username);
+                alert('✅ Mot de passe modifié avec succès');
+                render();
+            } catch (e) {
+                console.error(e);
+                await enregistrerLog('MODIFICATION MOT DE PASSE ÉCHOUÉE', utilisateurActuel.username, false, e.message);
+                alert('❌ Erreur lors de la modification');
+            }
+        }
+
+        async function changerMotDePasse(form) {
+            const ancienMdp = form.ancienPassword.value;
+            const nouveauMdp = form.nouveauPassword.value;
+            const confirmMdp = form.confirmPassword.value;
+
+            if (ancienMdp !== utilisateurActuel.password) {
+                alert('❌ Ancien mot de passe incorrect');
+                return;
+            }
+
+            if (nouveauMdp !== confirmMdp) {
+                alert('❌ Les nouveaux mots de passe ne correspondent pas');
+                return;
+            }
+
+            if (nouveauMdp.length < 6) {
+                alert('❌ Le mot de passe doit contenir au moins 6 caractères');
+                return;
+            }
+
+            try {
+                const { error } = await sb.from('utilisateurs').update({ password: nouveauMdp }).eq('id', utilisateurActuel.id);
+                if (error) throw error;
+                
+                utilisateurActuel.password = nouveauMdp;
+                alert('✅ Mot de passe modifié avec succès!');
+                modalOpen = null;
+                render();
+            } catch (e) {
+                console.error(e);
+                alert('❌ Erreur');
+            }
+        }
+
+        // ========== GESTION DES LISTES ==========
+        async function ajouterDansListe(type, valeur) {
+            valeur = valeur.trim();
+            if (!valeur) return;
+            
+            switch(type) {
+                case 'types':
+                    if (!TYPES_APPAREILS.includes(valeur)) {
+                        TYPES_APPAREILS.push(valeur);
+                        TYPES_APPAREILS.sort();
+                    }
+                    break;
+                case 'modeles':
+                    if (!MODELES.includes(valeur)) {
+                        MODELES.push(valeur);
+                        MODELES.sort();
+                    }
+                    break;
+                case 'problemes':
+                    if (!PROBLEMES_COURANTS.includes(valeur)) {
+                        PROBLEMES_COURANTS.push(valeur);
+                        PROBLEMES_COURANTS.sort();
+                    }
+                    break;
+                case 'categories':
+                    if (!CATEGORIES_PIECES.includes(valeur)) {
+                        CATEGORIES_PIECES.push(valeur);
+                        CATEGORIES_PIECES.sort();
+                        // Générer automatiquement cette catégorie pour tous les modèles
+                        await sauvegarderListes();
+                        await genererCategoriesPourTousModeles(valeur);
+                        render();
+                        return;
+                    }
+                    break;
+            }
+            
+            await sauvegarderListes();
+            render();
+        }
+
+        async function supprimerDeListe(type, valeur) {
+            if (!confirm('Supprimer "' + valeur + '" de la liste ?')) return;
+            
+            switch(type) {
+                case 'types':
+                    TYPES_APPAREILS = TYPES_APPAREILS.filter(t => t !== valeur);
+                    break;
+                case 'modeles':
+                    MODELES = MODELES.filter(m => m !== valeur);
+                    break;
+                case 'problemes':
+                    PROBLEMES_COURANTS = PROBLEMES_COURANTS.filter(p => p !== valeur);
+                    break;
+                case 'categories':
+                    CATEGORIES_PIECES = CATEGORIES_PIECES.filter(c => c !== valeur);
+                    break;
+            }
+            
+            await sauvegarderListes();
+            render();
+        }
+
+        // ========== IMPORT FICHIERS ==========
+        function importerFichier(event, type) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = async function(e) {
+                try {
+                    const data = new Uint8Array(e.target.result);
+                    const workbook = XLSX.read(data, { type: 'array' });
+                    const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+                    const jsonData = XLSX.utils.sheet_to_json(firstSheet);
+
+                    let compteur = 0;
+                    jsonData.forEach(row => {
+                        if (type === 'modeles' && (row.Modèle || row.Modele)) {
+                            const modele = (row.Modèle || row.Modele).trim();
+                            if (!MODELES.includes(modele)) {
+                                MODELES.push(modele);
+                                compteur++;
+                            }
+                        } else if (type === 'problemes' && (row.Problème || row.Probleme)) {
+                            const probleme = (row.Problème || row.Probleme).trim();
+                            if (!PROBLEMES_COURANTS.includes(probleme)) {
+                                PROBLEMES_COURANTS.push(probleme);
+                                compteur++;
+                            }
+                        }
+                    });
+
+                    MODELES.sort();
+                    PROBLEMES_COURANTS.sort();
+                    await sauvegarderListes();
+                    render();
+                    alert('✅ ' + compteur + ' élément(s) importé(s) avec succès!');
+                } catch (error) {
+                    alert('❌ Erreur lors de l\'import du fichier. Vérifiez le format.');
+                    console.error(error);
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        // ========== SUGGESTION DE PRIX ==========
+        function suggerePrix(modele, probleme) {
+            if (!modele || !probleme) {
+                prixSuggere = null;
+                return null;
+            }
+
+            // Mapping problème → catégorie d'inventaire
+            const mappingProblemeCategorie = {
+                'écran fissuré': 'Écrans',
+                'écran cassé': 'Écrans',
+                'écran noir': 'Écrans',
+                'problème tactile': 'Écrans',
+                'vitre arrière cassée': 'Vitres',
+                'problème de batterie': 'Batteries',
+                'ne charge plus': 'Connecteurs',
+                'connecteur de charge défectueux': 'Connecteurs',
+                'caméra défectueuse': 'Caméras',
+                'problème de haut-parleur': 'Haut-parleurs',
+                'problème de microphone': 'Haut-parleurs'
+            };
+
+            // Trouver la catégorie correspondante
+            let categorieRecherchee = null;
+            const problemeLower = probleme.toLowerCase();
+            
+            // Chercher correspondance exacte d'abord
+            for (let [prob, cat] of Object.entries(mappingProblemeCategorie)) {
+                if (problemeLower === prob.toLowerCase()) {
+                    categorieRecherchee = cat;
+                    break;
+                }
+            }
+            
+            // Si pas de correspondance exacte, chercher par mots-clés
+            if (!categorieRecherchee) {
+                if (problemeLower.includes('écran') || problemeLower.includes('tactile')) {
+                    categorieRecherchee = 'Écrans';
+                } else if (problemeLower.includes('batterie') || problemeLower.includes('charge')) {
+                    categorieRecherchee = 'Batteries';
+                } else if (problemeLower.includes('vitre')) {
+                    categorieRecherchee = 'Vitres';
+                } else if (problemeLower.includes('connecteur') || problemeLower.includes('lightning') || problemeLower.includes('usb')) {
+                    categorieRecherchee = 'Connecteurs';
+                } else if (problemeLower.includes('caméra') || problemeLower.includes('camera')) {
+                    categorieRecherchee = 'Caméras';
+                } else if (problemeLower.includes('haut-parleur') || problemeLower.includes('microphone')) {
+                    categorieRecherchee = 'Haut-parleurs';
+                }
+            }
+
+            if (!categorieRecherchee) {
+                prixSuggere = null;
+                return null;
+            }
+
+            // Chercher dans l'inventaire : nom = modèle ET catégorie = catégorie trouvée
+            const pieceCorrespondante = inventaire.find(piece => {
+                return piece.nom === modele && piece.categorie === categorieRecherchee;
+            });
+
+            if (pieceCorrespondante) {
+                prixSuggere = {
+                    prix: pieceCorrespondante.prix,
+                    piece: pieceCorrespondante.nom + ' - ' + pieceCorrespondante.categorie,
+                    quantite: pieceCorrespondante.quantite
+                };
+                return pieceCorrespondante.prix;
+            }
+
+            prixSuggere = null;
+            return null;
+        }
+
+        function updatePrixSuggere() {
+            const form = document.getElementById('formReparation');
+            if (!form) return;
+            
+            const modele = form.modele.value;
+            const probleme = form.probleme.value;
+            
+            const prix = suggerePrix(modele, probleme);
+            const suggestionDiv = document.getElementById('suggestionPrix');
+            const prixInput = document.getElementById('prixInput');
+            
+            if (prixSuggere) {
+                const taxes = calculerTaxes(prixSuggere.prix);
+                
+                // REMPLIR AUTOMATIQUEMENT LE PRIX
+                if (prixInput) {
+                    prixInput.value = prixSuggere.prix.toFixed(2);
+                    prixInput.classList.add('auto-calculated');
+                }
+                
+                suggestionDiv.innerHTML = 
+                    '<div class="bg-gradient-to-r from-green-50 to-green-100 border-l-4 border-green-500 p-4 rounded-lg">' +
+                    '<div class="flex items-center justify-between">' +
+                    '<div><p class="font-bold text-green-800">✅ Prix trouvé automatiquement!</p>' +
+                    '<p class="text-sm text-green-700 mt-1">Pièce: ' + prixSuggere.piece + '</p>' +
+                    '<p class="text-xs text-green-600">Stock disponible: ' + prixSuggere.quantite + ' unité(s)</p></div>' +
+                    '<div class="text-right"><p class="text-2xl font-extrabold text-green-700">' + prixSuggere.prix.toFixed(2) + ' $</p>' +
+                    '<p class="text-xs text-gray-600">TTC: ' + taxes.total.toFixed(2) + ' $</p></div></div></div>';
+            } else if (modele && probleme) {
+                // Effacer le prix si aucune pièce trouvée
+                if (prixInput) {
+                    prixInput.value = '';
+                    prixInput.classList.remove('auto-calculated');
+                }
+                
+                suggestionDiv.innerHTML = 
+                    '<div class="bg-yellow-50 border-l-4 border-yellow-500 p-4 rounded-lg">' +
+                    '<p class="text-sm text-yellow-800">ℹ️ Aucune pièce correspondante trouvée dans l\'inventaire.</p>' +
+                    '<p class="text-xs text-yellow-700 mt-1">Vérifiez que vous avez la pièce "' + modele + '" avec la bonne catégorie dans votre inventaire.</p></div>';
+            } else {
+                suggestionDiv.innerHTML = '';
+                if (prixInput) {
+                    prixInput.classList.remove('auto-calculated');
+                }
+            }
+        }
+
+        // ========== STATISTIQUES ==========
+        function calculerStats() {
+            const paiementsAttente = reparations.filter(r => !r.paye).reduce((sum, r) => sum + r.prix, 0);
+            const revenusEncaisses = reparations.filter(r => r.paye).reduce((sum, r) => sum + r.prix, 0);
+            
+            return {
+                totalClients: clients.length,
+                reparationsActives: reparations.filter(r => r.statut !== 'Livré').length,
+                totalReparations: reparations.length,
+                paiementsAttente: paiementsAttente,
+                revenusEncaisses: revenusEncaisses,
+                stockBas: inventaire.filter(i => i.quantite === 1).length
+            };
+        }
+
+        function getClientsFideles() {
+            return clients.map(client => {
+                const repsClient = reparations.filter(r => r.client_id === client.id);
+                const totalDepense = repsClient.filter(r => r.paye).reduce((sum, r) => sum + r.prix, 0);
+                return { ...client, nbReparations: repsClient.length, totalDepense };
+            }).sort((a, b) => b.totalDepense - a.totalDepense).slice(0, 10);
+        }
+
+        function getReparationsParStatut() {
+            const statuts = {};
+            reparations.forEach(r => {
+                statuts[r.statut] = (statuts[r.statut] || 0) + 1;
+            });
+            return statuts;
+        }
+
+        function calculerTaxes(montantAvantTaxes) {
+            const tps = montantAvantTaxes * TAUX_TPS;
+            const tvq = montantAvantTaxes * TAUX_TVQ;
+            const total = montantAvantTaxes + tps + tvq;
+            return { tps, tvq, total };
+        }
+
+        // ========== IMPRESSION ==========
+        function imprimerFacture(id) {
+            const rep = reparations.find(r => r.id === id);
+            const client = clients.find(c => c.id === rep.client_id);
+            const taxes = calculerTaxes(rep.prix);
+            
+            const facture = '<div class="print-area" style="padding: 40px; font-family: Arial;">' +
+                '<div style="text-align: center; margin-bottom: 30px;">' +
+                '<h1 style="color: #DC2626; font-size: 32px; margin: 0;">PommExperts</h1>' +
+                '<p style="color: #666;">Spécialiste de produits Apple Québec</p></div>' +
+                '<div style="border: 2px solid #DC2626; padding: 20px; margin-bottom: 20px;">' +
+                '<h2 style="color: #DC2626; margin-top: 0;">FACTURE #' + rep.id + '</h2>' +
+                '<p><strong>Date:</strong> ' + new Date(rep.created_at).toLocaleDateString('fr-FR') + '</p></div>' +
+                '<div style="margin-bottom: 30px;"><h3 style="color: #DC2626;">Client</h3>' +
+                '<p><strong>' + client.nom + '</strong></p><p>' + client.telephone + '</p>' +
+                (client.email ? '<p>' + client.email + '</p>' : '') + '</div>' +
+                '<div style="margin-bottom: 30px;"><h3 style="color: #DC2626;">Détails de la Réparation</h3>' +
+                '<table style="width: 100%; border-collapse: collapse;">' +
+                '<tr style="background: #f3f4f6;">' +
+                '<th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Description</th>' +
+                '<th style="padding: 10px; text-align: right; border: 1px solid #ddd;">Prix</th></tr>' +
+                '<tr><td style="padding: 10px; border: 1px solid #ddd;"><strong>' + rep.modele + '</strong><br>' +
+                rep.type_appareil + ' - ' + rep.probleme +
+                (rep.imei ? '<br>IMEI: ' + rep.imei : '') + '</td>' +
+                '<td style="padding: 10px; text-align: right; border: 1px solid #ddd;">' + rep.prix.toFixed(2) + ' $</td></tr>' +
+                (rep.frais_diagnostic > 0 ? '<tr><td style="padding: 10px; border: 1px solid #ddd; text-align: right;"><em>Frais de diagnostic déduits</em></td>' +
+                '<td style="padding: 10px; text-align: right; border: 1px solid #ddd; color: #DC2626;">-' + rep.frais_diagnostic.toFixed(2) + ' $</td></tr>' : '') +
+                '</table></div>' +
+                '<div style="text-align: right; margin-bottom: 20px;">' +
+                '<table style="width: 300px; margin-left: auto; border-collapse: collapse;">' +
+                '<tr><td style="padding: 8px; text-align: left; font-weight: bold;">Sous-total:</td>' +
+                '<td style="padding: 8px; text-align: right;">' + rep.prix.toFixed(2) + ' $</td></tr>' +
+                '<tr><td style="padding: 8px; text-align: left; color: #666;">TPS (5%):</td>' +
+                '<td style="padding: 8px; text-align: right; color: #666;">' + taxes.tps.toFixed(2) + ' $</td></tr>' +
+                '<tr><td style="padding: 8px; text-align: left; color: #666;">TVQ (9.975%):</td>' +
+                '<td style="padding: 8px; text-align: right; color: #666;">' + taxes.tvq.toFixed(2) + ' $</td></tr>' +
+                '<tr style="border-top: 2px solid #333;">' +
+                '<td style="padding: 12px; text-align: left; font-size: 20px; font-weight: bold;">TOTAL:</td>' +
+                '<td style="padding: 12px; text-align: right; font-size: 20px; font-weight: bold;">' + taxes.total.toFixed(2) + ' $</td></tr>' +
+                '</table></div>' +
+                '<div style="margin-top: 40px; padding-top: 20px; border-top: 1px solid #ddd; text-align: center; color: #666;">' +
+                '<p>Les appareils sont garantis pour une durée de 90 jours. La garantie ne couvre pas les dommages physiques et les dommages liquides. Merci de votre confiance!</p></div></div>';
+            
+            const printWindow = window.open('', '', 'width=800,height=600');
+            printWindow.document.write(facture);
+            printWindow.document.close();
+            printWindow.print();
+        }
+
+        function imprimerTicket(repId) {
+            const rep = reparations.find(r => r.id === repId);
+            if (!rep) return alert('Réparation non trouvée');
+            
+            const client = clients.find(c => c.id === rep.client_id);
+            const printWin = window.open('', '', 'width=400,height=600');
+            
+            let html = '<!DOCTYPE html><html><head><meta charset="UTF-8">';
+            html += '<title>Ticket ' + rep.numero_reparation + '</title>';
+            html += '<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></sc' + 'ript>';
+            html += '<style>body{font-family:monospace;width:300px;margin:20px auto;font-size:12px;}';
+            html += '.center{text-align:center;}.bold{font-weight:bold;}.divider{border-top:2px dashed #000;margin:10px 0;}';
+            html += '.row{display:flex;justify-content:space-between;margin:5px 0;}</style></head><body>';
+            html += '<div class="center bold" style="font-size:18px;">POMMEXPERTS</div>';
+            html += '<div class="center" style="font-size:10px;">1995, 1ère Avenue Québec.QC</div><div class="divider"></div>';
+            html += '<div class="center"><svg id="barcode"></svg></div>';
+            html += '<div class="center bold">' + rep.numero_reparation + '</div><div class="divider"></div>';
+            html += '<div class="row"><span>Client:</span><span>' + (client ? client.nom : 'N/A') + '</span></div>';
+            html += '<div class="row"><span>Tél:</span><span>' + (client ? client.telephone : 'N/A') + '</span></div>';
+            html += '<div class="divider"></div><div class="row"><span>Appareil:</span><span>' + rep.type_appareil + '</span></div>';
+            html += '<div class="row"><span>Modèle:</span><span>' + rep.modele + '</span></div>';
+            html += '<div class="row"><span>Problème:</span><span>' + rep.probleme + '</span></div>';
+            html += '<div class="divider"></div><div class="row"><span>Entrée:</span><span>' + new Date(rep.date_entree).toLocaleDateString('fr-FR') + '</span></div>';
+            html += '<div class="row"><span>Statut:</span><span>' + rep.statut + '</span></div>';
+            html += '<div class="divider"></div><div class="row bold"><span>PRIX:</span><span>' + rep.prix.toFixed(2) + ' $</span></div>';
+            html += '<div class="row"><span>Payé:</span><span>' + (rep.paye ? 'OUI' : 'NON') + '</span></div>';
+            html += '<div class="divider"></div>';
+            
+            // QR Code pour avis client
+            html += '<div class="center" style="margin-top:15px;"><div class="bold" style="font-size:11px;margin-bottom:5px;">⭐ VOTRE AVIS COMPTE !</div>';
+            html += '<div style="font-size:9px;margin-bottom:8px;">Scannez pour nous évaluer:</div>';
+            html += '<div id="qrcode" style="display:inline-block;"></div></div>';
+            
+            html += '<div class="divider"></div><div class="center" style="font-size:10px;">Merci de votre confiance!</div>';
+            html += '<scr' + 'ipt src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></scr' + 'ipt>';
+            html += '<scr' + 'ipt>if(typeof JsBarcode!=="undefined"){';
+            html += 'JsBarcode("#barcode","' + rep.numero_reparation + '",{format:"CODE128",width:2,height:40,displayValue:false});}';
+            html += 'setTimeout(function(){';
+            html += 'if(typeof QRCode!=="undefined"){';
+            html += 'new QRCode(document.getElementById("qrcode"),{text:"' + window.location.origin + '/?rep=' + rep.numero_reparation + '",width:100,height:100});}';
+            html += 'setTimeout(function(){window.print();},1000);';
+            html += '},500);</scr' + 'ipt></body></html>';
+            
+            printWin.document.write(html);
+            printWin.document.close();
+        }
+
+        // ========== INTERFACE ==========
+        function changePage(page) {
+            if ((page === 'utilisateurs' || page === 'rapports' || page === 'statistiques' || page === 'avis' || page === 'logs') && !estProprietaire()) {
+                alert('⚠️ Cette section est réservée au propriétaire');
+                currentPage = 'dashboard';
+            } else {
+                currentPage = page;
+            }
+            
+            searchTerm = '';
+            if (currentPage !== 'reparations') {
+                filtreClientId = null;
+            }
+            render();
+        }
+
+        function openModal(type) {
+            modalOpen = type;
+            prixSuggere = null;
+            render();
+        }
+
+        function closeModal() {
+            modalOpen = null;
+            prixSuggere = null;
+            render();
+        }
+
+        // ========== PAGE PUBLIQUE DE FEEDBACK ==========
+        async function renderFeedbackPublic(numeroRep) {
+            const app = document.getElementById('app');
+            let reparation = null;
+            let noteSelectionnee = 0;
+            
+            // Charger la réparation depuis Supabase
+            const { data, error } = await sb
+                .from('reparations')
+                .select('*, clients(*)')
+                .eq('numero_reparation', numeroRep)
+                .single();
+            
+            if (error || !data) {
+                app.innerHTML = `
+                    <div class="min-h-screen bg-gradient-to-br from-red-50 via-white to-blue-50 flex items-center justify-center p-4">
+                        <div class="max-w-md w-full bg-white rounded-2xl shadow-2xl p-8 text-center animate-fade-in">
+                            <div class="text-6xl mb-4">❌</div>
+                            <h1 class="text-2xl font-bold text-gray-800 mb-4">Oups !</h1>
+                            <p class="text-gray-600">Réparation introuvable. Veuillez vérifier votre ticket.</p>
+                        </div>
+                    </div>`;
+                return;
+            }
+            
+            reparation = data;
+            const client = reparation.clients || {};
+            
+            app.innerHTML = `
+                <div class="min-h-screen bg-gradient-to-br from-red-50 via-white to-blue-50 flex items-center justify-center p-4">
+                    <div class="max-w-lg w-full bg-white rounded-2xl shadow-2xl p-8 animate-fade-in">
+                        <div class="text-center mb-6">
+                            <div class="inline-flex items-center justify-center w-20 h-20 bg-gradient-to-br from-red-500 to-blue-700 rounded-full mb-4">
+                                <span class="text-3xl">🍎</span>
+                            </div>
+                            <h1 class="text-3xl font-extrabold text-gray-800 mb-2">PommExperts</h1>
+                            <p class="text-gray-600">Votre avis compte pour nous !</p>
+                        </div>
+                        
+                        <div class="bg-gradient-to-r from-blue-50 to-purple-50 rounded-xl p-4 mb-6">
+                            <p class="text-sm text-gray-600 mb-1">Réparation #${reparation.numero_reparation}</p>
+                            <p class="font-bold text-gray-800">${reparation.modele}</p>
+                            <p class="text-sm text-gray-600">${reparation.probleme}</p>
+                        </div>
+                        
+                        <div id="formNotation">
+                            <h2 class="text-xl font-bold text-gray-800 mb-4 text-center">
+                                Comment évaluez-vous notre service ?
+                            </h2>
+                            
+                            <div class="flex justify-center space-x-2 mb-6" id="starsContainer">
+                                ${[1, 2, 3, 4, 5].map(n => `<span class="star text-5xl cursor-pointer transition hover:scale-110" data-note="${n}">⭐</span>`).join('')}
+                            </div>
+                            
+                            <div id="commentaireZone" class="hidden mb-6">
+                                <label class="block text-sm font-semibold text-gray-700 mb-2">
+                                    Partagez votre expérience (optionnel)
+                                </label>
+                                <textarea 
+                                    id="commentaire" 
+                                    rows="4" 
+                                    class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-blue-300 focus:border-blue-500 transition"
+                                    placeholder="Qu'avez-vous aimé ou comment pouvons-nous nous améliorer ?"></textarea>
+                            </div>
+                            
+                            <button 
+                                id="btnSoumettre" 
+                                class="hidden w-full bg-gradient-to-r from-red-500 to-blue-700 text-white py-4 rounded-xl font-bold text-lg shadow-lg hover:shadow-xl transition transform hover:scale-105">
+                                Envoyer mon avis
+                            </button>
+                        </div>
+                        
+                        <div id="messageConfirmation" class="hidden text-center">
+                            <div class="text-6xl mb-4">🎉</div>
+                            <h2 class="text-2xl font-bold text-gray-800 mb-2">Merci !</h2>
+                            <p class="text-gray-600 mb-6">Votre avis a été enregistré avec succès.</p>
+                            <p class="text-sm text-gray-500">Vous pouvez fermer cette page.</p>
+                        </div>
+                    </div>
+                </div>
+                
+                <style>
+                    .star { color: #D1D5DB; }
+                    .star.active { color: #FCD34D; }
+                    .animate-fade-in {
+                        animation: fadeIn 0.5s ease-in;
+                    }
+                    @keyframes fadeIn {
+                        from { opacity: 0; transform: translateY(20px); }
+                        to { opacity: 1; transform: translateY(0); }
+                    }
+                </style>`;
+            
+            // Ajouter les événements
+            setTimeout(() => {
+                const stars = document.querySelectorAll('.star');
+                stars.forEach(star => {
+                    star.addEventListener('click', () => selectNoteFeedback(parseInt(star.dataset.note)));
+                    star.addEventListener('mouseenter', () => hoverStarsFeedback(parseInt(star.dataset.note)));
+                });
+                
+                document.getElementById('starsContainer').addEventListener('mouseleave', () => {
+                    if (noteSelectionnee > 0) hoverStarsFeedback(noteSelectionnee);
+                    else resetStarsFeedback();
+                });
+                
+                document.getElementById('btnSoumettre').addEventListener('click', async () => {
+                    const commentaire = document.getElementById('commentaire').value;
+                    const typeAvis = noteSelectionnee >= 4 ? 'google' : 'prive';
+                    
+                    const { error: errAvis } = await sb.from('avis').insert({
+                        reparation_id: reparation.id,
+                        numero_reparation: reparation.numero_reparation,
+                        note: noteSelectionnee,
+                        commentaire: commentaire || null,
+                        type_avis: typeAvis,
+                        client_nom: client.nom || null,
+                        client_telephone: client.telephone || null
+                    });
+                    
+                    if (errAvis) {
+                        alert('Une erreur est survenue. Veuillez réessayer.');
+                        return;
+                    }
+                    
+                    if (typeAvis === 'google') {
+                        document.getElementById('formNotation').innerHTML = `
+                            <div class="text-center mb-6">
+                                <div class="text-6xl mb-4">🌟</div>
+                                <h2 class="text-2xl font-bold text-gray-800 mb-4">Merci pour votre excellent retour !</h2>
+                                <p class="text-gray-600 mb-6">Aidez-nous en partageant votre expérience sur Google</p>
+                                <a href="https://search.google.com/local/writereview?placeid=${GOOGLE_PLACE_ID}" 
+                                   target="_blank"
+                                   class="inline-block bg-gradient-to-r from-green-500 to-green-600 text-white px-8 py-4 rounded-xl font-bold text-lg shadow-lg hover:shadow-xl transition transform hover:scale-105">
+                                    ⭐ Laisser un avis sur Google
+                                </a>
+                                <p class="text-sm text-gray-500 mt-4">Cela ne prend que 30 secondes !</p>
+                            </div>`;
+                    } else {
+                        document.getElementById('formNotation').classList.add('hidden');
+                        document.getElementById('messageConfirmation').classList.remove('hidden');
+                    }
+                });
+                
+                function hoverStarsFeedback(note) {
+                    stars.forEach(star => {
+                        const n = parseInt(star.dataset.note);
+                        if (n <= note) star.classList.add('active');
+                        else star.classList.remove('active');
+                    });
+                }
+                
+                function resetStarsFeedback() {
+                    stars.forEach(star => star.classList.remove('active'));
+                }
+                
+                function selectNoteFeedback(note) {
+                    noteSelectionnee = note;
+                    hoverStarsFeedback(note);
+                    document.getElementById('commentaireZone').classList.remove('hidden');
+                    document.getElementById('btnSoumettre').classList.remove('hidden');
+                }
+            }, 100);
+        }
+
+        // ========== RENDER PRINCIPAL ==========
+        function render() {
+            const app = document.getElementById('app');
+            
+            // Vérifier si on est en mode feedback public (URL avec ?rep=XXX)
+            const params = new URLSearchParams(window.location.search);
+            const numeroRep = params.get('rep');
+            
+            if (numeroRep) {
+                renderFeedbackPublic(numeroRep);
+                return;
+            }
+            
+            if (!utilisateurActuel) {
+                app.innerHTML = renderLoginScreen();
+                return;
+            }
+            
+            if (isLoading) {
+                app.innerHTML = '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;"><div class="loader"></div><p style="text-align:center;color:#666;margin-top:20px;">Chargement...</p></div>';
+                return;
+            }
+
+            app.innerHTML = 
+                '<header class="gradient-bg text-white shadow-2xl">' +
+                '<div class="max-w-7xl mx-auto px-6 py-4">' +
+                '<div class="flex items-center justify-between">' +
+                '<div class="flex items-center space-x-4">' +
+                '<svg class="w-10 h-10" fill="currentColor" viewBox="0 0 24 24">' +
+                '<path d="M12 2L2 7v10c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-10-5zm0 18c-3.31-1-6-4.65-6-8V8.31l6-3.12 6 3.12V12c0 3.35-2.69 7-6 8z"/>' +
+                '<path d="M14 10h-2v2h-2v2h2v2h2v-2h2v-2h-2z"/></svg>' +
+                '<div><h1 class="text-3xl font-extrabold">PommExperts</h1>' +
+                '<p class="text-red-100 text-sm">Cloud Synchronisé v4.0</p></div></div>' +
+                '<div class="flex items-center space-x-6">' +
+                '<div class="text-right"><div class="text-sm text-red-100">Connecté: ' + utilisateurActuel.nom + '</div>' +
+                '<div class="text-xs text-red-200">' + (utilisateurActuel.role === 'proprietaire' ? '👑 Propriétaire' : '👤 Employé') + '</div></div>' +
+                '<button onclick="openModal(\'changerMotDePasse\')" class="bg-white/20 hover:bg-white/30 px-4 py-2 rounded-lg font-bold transition">🔑 Mot de passe</button>' +
+                '<button onclick="logout()" class="bg-white/20 hover:bg-white/30 px-4 py-2 rounded-lg font-bold transition">🚪 Déconnexion</button>' +
+                '</div></div></div></header>' +
+                '<nav class="bg-white shadow-md sticky top-0 z-40">' +
+                '<div class="max-w-7xl mx-auto px-6"><div class="flex space-x-1 py-3 overflow-x-auto">' +
+                renderNavItem('dashboard', '📊', 'Tableau de bord') +
+                (estProprietaire() ? renderNavItem('statistiques', '📈', 'Statistiques') : '') +
+                (estProprietaire() ? renderNavItem('avis', '⭐', 'Avis Clients') : '') +
+                renderNavItem('clients', '👥', 'Clients') +
+                renderNavItem('reparations', '🔧', 'Réparations') +
+                renderNavItem('commandes', '🛒', 'Mes Commandes') +
+                renderNavItem('inventaire', '📦', 'Inventaire') +
+                (estProprietaire() ? renderNavItem('rapports', '📋', 'Rapports') : '') +
+                renderNavItem('parametres', '⚙️', 'Paramètres') +
+                (estProprietaire() ? renderNavItem('logs', '📋', 'Logs') : '') +
+                (estProprietaire() ? renderNavItem('utilisateurs', '👥', 'Utilisateurs') : '') +
+                '</div></div></nav>' +
+                '<main class="max-w-7xl mx-auto px-6 py-8 animate-slide">' +
+                renderPageContent() +
+                '</main>' +
+                (modalOpen ? renderModal() : '');
+        }
+
+        function renderNavItem(page, icon, label) {
+            const active = currentPage === page;
+            return '<button onclick="changePage(\'' + page + '\')" ' +
+                'class="flex items-center space-x-2 px-6 py-3 rounded-lg font-semibold transition-all whitespace-nowrap ' +
+                (active ? 'gradient-bg text-white shadow-lg' : 'text-gray-700 hover:bg-gray-100') + '">' +
+                '<span class="text-xl">' + icon + '</span><span>' + label + '</span></button>';
+        }
+
+        function renderPageContent() {
+            switch(currentPage) {
+                case 'dashboard': return renderDashboard();
+                case 'statistiques': return renderStatistiques();
+                case 'avis': return renderAvis();
+                case 'clients': return renderClients();
+                case 'reparations': return renderReparations();
+                case 'commandes': return renderCommandes();
+                case 'inventaire': return renderInventaire();
+                case 'rapports': return renderRapports();
+                case 'parametres': return renderParametres();
+                case 'logs': return renderLogs();
+                case 'utilisateurs': return renderUtilisateurs();
+                default: return renderDashboard();
+            }
+        }
+
+        function renderLoginScreen() {
+            return '<div class="min-h-screen flex items-center justify-center gradient-bg p-4">' +
+                '<div class="bg-white rounded-2xl shadow-2xl p-8 w-full max-w-md animate-slide">' +
+                '<div class="text-center mb-8">' +
+                '<svg class="w-20 h-20 mx-auto mb-4 text-red-600" fill="currentColor" viewBox="0 0 24 24">' +
+                '<path d="M12 2L2 7v10c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-10-5zm0 18c-3.31-1-6-4.65-6-8V8.31l6-3.12 6 3.12V12c0 3.35-2.69 7-6 8z"/>' +
+                '<path d="M14 10h-2v2h-2v2h2v2h2v-2h2v-2h-2z"/></svg>' +
+                '<h1 class="text-4xl font-extrabold gradient-text mb-2">PommExperts</h1>' +
+                '<p class="text-gray-600">Cloud Synchronisé v4.0</p></div>' +
+                '<form onsubmit="event.preventDefault(); handleLogin(this);" class="space-y-6">' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Nom d\'utilisateur</label>' +
+                '<input type="text" name="username" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Entrez votre nom d\'utilisateur"></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Mot de passe</label>' +
+                '<input type="password" name="password" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Entrez votre mot de passe"></div>' +
+                '<button type="submit" class="w-full btn-primary text-white px-6 py-4 rounded-xl font-bold text-lg shadow-lg">🔐 Se connecter</button>' +
+                '</form></div></div>';
+        }
+
+        function renderDashboard() {
+            const stats = calculerStats();
+            const alertes = inventaire.filter(i => i.quantite <= i.seuil);
+            const repsParStatut = getReparationsParStatut();
+            const topClients = getClientsFideles();
+            
+            let html = '<h2 class="text-4xl font-extrabold text-gray-800 mb-8">Tableau de bord</h2>';
+            html += '<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">';
+            html += renderStatCardClickable('Total Clients', stats.totalClients, '👥', 'blue', 'clients');
+            html += renderStatCardClickable('Réparations Actives', stats.reparationsActives, '🔧', 'orange', 'reparations');
+            html += renderStatCardClickable('Paiements Attente', stats.paiementsAttente.toFixed(2) + ' $', '⏳', 'red', 'reparations');
+            html += '</div>';
+            
+            if (alertes.length > 0) {
+                html += '<div class="bg-gradient-to-r from-red-50 to-orange-50 border-l-4 border-red-500 p-6 rounded-xl mb-8 shadow-md">';
+                html += '<div class="flex items-center"><span class="text-3xl mr-4">⚠️</span><div class="flex-1">';
+                html += '<h3 class="text-xl font-bold text-red-800 mb-2">Alertes Inventaire - Stock Critique</h3>';
+                html += '<p class="text-red-700 font-semibold mb-3">' + alertes.length + ' pièce(s) à réapprovisionner urgente</p>';
+                html += '<div class="bg-white rounded-lg p-4 space-y-2">';
+                alertes.forEach(a => {
+                    html += '<div class="flex items-center justify-between p-2 bg-red-50 rounded border border-red-200">';
+                    html += '<div class="flex items-center space-x-3">';
+                    html += '<span class="text-red-600 font-bold text-lg">⚠️</span>';
+                    html += '<div>';
+                    html += '<div class="font-bold text-red-800">' + a.nom + '</div>';
+                    html += '<div class="text-sm text-red-600">Catégorie: ' + a.categorie + '</div>';
+                    html += '</div></div>';
+                    html += '<div class="text-right">';
+                    html += '<div class="text-2xl font-extrabold text-red-700">' + a.quantite + '</div>';
+                    html += '<div class="text-xs text-red-600">en stock</div>';
+                    html += '</div></div>';
+                });
+                html += '</div></div></div></div>';
+            }
+            
+            html += '<div class="grid md:grid-cols-2 gap-6 mb-6">';
+            html += '<div class="bg-white p-6 rounded-xl shadow-lg">';
+            html += '<h3 class="text-2xl font-bold mb-6 text-gray-800">Réparations par Statut</h3>';
+            html += '<div class="space-y-4">';
+            if (Object.entries(repsParStatut).length > 0) {
+                Object.entries(repsParStatut).forEach(([statut, count]) => {
+                    html += '<div class="flex items-center justify-between p-4 bg-gray-50 rounded-lg">';
+                    html += '<div class="flex items-center space-x-3">' + renderStatutBadge(statut) + '</div>';
+                    html += '<span class="text-2xl font-extrabold text-gray-800">' + count + '</span></div>';
+                });
+            } else {
+                html += '<p class="text-gray-500 text-center py-8">Aucune réparation</p>';
+            }
+            html += '</div></div>';
+            
+            html += '<div class="bg-white p-6 rounded-xl shadow-lg">';
+            html += '<h3 class="text-2xl font-bold mb-6 text-gray-800">Top 10 Clients Fidèles</h3>';
+            html += '<div class="space-y-3 max-h-96 overflow-y-auto">';
+            if (topClients.length > 0) {
+                topClients.forEach((client, idx) => {
+                    const taxesClient = calculerTaxes(client.totalDepense);
+                    html += '<div class="flex items-center justify-between p-4 bg-gradient-to-r from-gray-50 to-gray-100 rounded-lg">';
+                    html += '<div class="flex items-center space-x-3">';
+                    html += '<span class="w-8 h-8 bg-gradient-to-br from-red-500 to-blue-700 text-white rounded-full flex items-center justify-center font-bold">' + (idx + 1) + '</span>';
+                    html += '<div><div class="font-bold text-gray-800">' + client.nom + '</div>';
+                    html += '<div class="text-sm text-gray-600">' + client.nbReparations + ' réparation(s)</div></div></div>';
+                    html += '<div class="text-right"><div class="text-xl font-extrabold text-green-600">' + taxesClient.total.toFixed(2) + ' $</div>';
+                    html += '<div class="text-xs text-gray-500">(' + client.totalDepense.toFixed(2) + ' $ HT)</div></div></div>';
+                });
+            } else {
+                html += '<p class="text-gray-500 text-center py-8">Aucun client</p>';
+            }
+            html += '</div></div></div>';
+            
+            return html;
+        }
+
+        function renderStatCardClickable(titre, valeur, icon, couleur, page) {
+            const colors = {
+                blue: 'border-blue-500 from-blue-50 to-blue-100',
+                orange: 'border-orange-500 from-orange-50 to-orange-100',
+                red: 'border-red-500 from-red-50 to-red-100'
+            };
+            
+            return '<div onclick="changePage(\'' + page + '\')" class="bg-gradient-to-br ' + colors[couleur] + ' border-l-4 p-6 rounded-xl shadow-lg card-hover">' +
+                '<div class="flex items-center justify-between"><div>' +
+                '<p class="text-gray-600 font-semibold mb-2">' + titre + '</p>' +
+                '<p class="text-4xl font-extrabold text-gray-800">' + valeur + '</p></div>' +
+                '<span class="text-5xl">' + icon + '</span></div></div>';
+        }
+
+        function renderStatutBadge(statut) {
+            const badges = {
+                'Reçu': 'bg-blue-100 text-blue-800 border border-blue-300',
+                'En diagnostic': 'bg-yellow-100 text-yellow-800 border border-yellow-300',
+                'Pièces commandées': 'bg-purple-100 text-purple-800 border border-purple-300',
+                'En réparation': 'bg-orange-100 text-orange-800 border border-orange-300',
+                'Prêt': 'bg-green-100 text-green-800 border border-green-300',
+                'Livré': 'bg-gray-100 text-gray-800 border border-gray-300'
+            };
+            
+            return '<span class="badge ' + (badges[statut] || 'bg-gray-100 text-gray-800') + ' shadow-sm">' + statut + '</span>';
+        }
+
+        function renderStatistiques() {
+            if (!estProprietaire()) {
+                return '<div class="bg-red-50 border-l-4 border-red-500 p-6 rounded-xl">' +
+                    '<div class="flex items-center mb-4"><span class="text-4xl mr-4">👤</span>' +
+                    '<div><p class="text-xl font-bold text-red-800">Page Statistiques - Accès Propriétaire</p>' +
+                    '<p class="text-red-700 mt-1">Cette section est réservée au propriétaire.</p></div></div></div>';
+            }
+            
+            let html = '<h2 class="text-4xl font-extrabold text-gray-800 mb-8">📈 Statistiques & Analyses</h2>';
+            
+            // Section de filtres de période
+            html += '<div class="bg-white p-6 rounded-xl shadow-lg mb-8">';
+            html += '<div class="flex items-center space-x-4">';
+            html += '<label class="font-bold text-gray-700">Période:</label>';
+            html += '<button onclick="window.periodeStats=\'7jours\'; setTimeout(() => initGraphiques(), 100); render();" class="' + (typeof window.periodeStats === 'undefined' || window.periodeStats === '7jours' ? 'bg-gradient-to-r from-red-500 to-blue-700 text-white' : 'bg-gray-200 text-gray-700') + ' px-4 py-2 rounded-lg font-semibold transition">7 jours</button>';
+            html += '<button onclick="window.periodeStats=\'30jours\'; setTimeout(() => initGraphiques(), 100); render();" class="' + (window.periodeStats === '30jours' ? 'bg-gradient-to-r from-red-500 to-blue-700 text-white' : 'bg-gray-200 text-gray-700') + ' px-4 py-2 rounded-lg font-semibold transition">30 jours</button>';
+            html += '<button onclick="window.periodeStats=\'annee\'; setTimeout(() => initGraphiques(), 100); render();" class="' + (window.periodeStats === 'annee' ? 'bg-gradient-to-r from-red-500 to-blue-700 text-white' : 'bg-gray-200 text-gray-700') + ' px-4 py-2 rounded-lg font-semibold transition">Année</button>';
+            html += '</div></div>';
+            
+            // Grille de graphiques
+            html += '<div class="grid md:grid-cols-2 gap-6 mb-6">';
+            
+            // Graphique 1 : Revenus par jour
+            html += '<div class="bg-white p-6 rounded-xl shadow-lg">';
+            html += '<h3 class="text-xl font-bold mb-4 text-gray-800">💰 Revenus (TTC)</h3>';
+            html += '<canvas id="chartRevenus" height="300"></canvas>';
+            html += '</div>';
+            
+            // Graphique 2 : Réparations par type d'appareil
+            html += '<div class="bg-white p-6 rounded-xl shadow-lg">';
+            html += '<h3 class="text-xl font-bold mb-4 text-gray-800">📱 Réparations par type</h3>';
+            html += '<canvas id="chartTypes" height="300"></canvas>';
+            html += '</div>';
+            
+            // Graphique 3 : Top problèmes
+            html += '<div class="bg-white p-6 rounded-xl shadow-lg">';
+            html += '<h3 class="text-xl font-bold mb-4 text-gray-800">🔧 Problèmes fréquents</h3>';
+            html += '<canvas id="chartProblemes" height="300"></canvas>';
+            html += '</div>';
+            
+            // Graphique 4 : Performance employés
+            html += '<div class="bg-white p-6 rounded-xl shadow-lg">';
+            html += '<h3 class="text-xl font-bold mb-4 text-gray-800">👥 Performance par employé</h3>';
+            html += '<canvas id="chartEmployes" height="300"></canvas>';
+            html += '</div>';
+            
+            html += '</div>';
+            
+            // Stats numériques
+            const stats = calculerStatsDetaillees();
+            html += '<div class="grid md:grid-cols-4 gap-6">';
+            html += '<div class="bg-gradient-to-br from-green-50 to-green-100 border-l-4 border-green-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-600 font-semibold mb-2">Revenu Total (TTC)</p>';
+            html += '<p class="text-3xl font-extrabold text-green-700">' + stats.revenuTotal.toFixed(2) + ' $</p>';
+            html += '<p class="text-sm text-green-600 mt-2">(' + stats.revenuHT.toFixed(2) + ' $ HT)</p>';
+            html += '</div>';
+            
+            html += '<div class="bg-gradient-to-br from-blue-50 to-blue-100 border-l-4 border-blue-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-600 font-semibold mb-2">Réparations</p>';
+            html += '<p class="text-3xl font-extrabold text-blue-700">' + stats.nbReparations + '</p>';
+            html += '<p class="text-sm text-blue-600 mt-2">Moyenne: ' + stats.prixMoyen.toFixed(2) + ' $</p>';
+            html += '</div>';
+            
+            html += '<div class="bg-gradient-to-br from-orange-50 to-orange-100 border-l-4 border-orange-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-600 font-semibold mb-2">En attente paiement</p>';
+            html += '<p class="text-3xl font-extrabold text-orange-700">' + stats.enAttente + '</p>';
+            html += '<p class="text-sm text-orange-600 mt-2">' + stats.montantAttente.toFixed(2) + ' $</p>';
+            html += '</div>';
+            
+            html += '<div class="bg-gradient-to-br from-purple-50 to-purple-100 border-l-4 border-purple-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-600 font-semibold mb-2">Taux de paiement</p>';
+            html += '<p class="text-3xl font-extrabold text-purple-700">' + stats.tauxPaiement.toFixed(0) + '%</p>';
+            html += '<p class="text-sm text-purple-600 mt-2">' + stats.nbPayes + ' / ' + stats.nbReparations + ' payées</p>';
+            html += '</div>';
+            
+            html += '</div>';
+            
+            // Initialiser les graphiques après le rendu
+            setTimeout(() => initGraphiques(), 100);
+            
+            return html;
+        }
+
+        function calculerStatsDetaillees() {
+            const periode = typeof window.periodeStats === 'undefined' ? '7jours' : window.periodeStats;
+            const joursFiltre = periode === '7jours' ? 7 : (periode === '30jours' ? 30 : 365);
+            const dateMin = new Date();
+            dateMin.setDate(dateMin.getDate() - joursFiltre);
+            
+            const repsFiltrees = reparations.filter(r => {
+                const dateRep = new Date(r.date_entree);
+                return dateRep >= dateMin;
+            });
+            
+            const revenuHT = repsFiltrees.reduce((sum, r) => sum + (r.prix || 0), 0);
+            const taxes = calculerTaxes(revenuHT);
+            const nbPayes = repsFiltrees.filter(r => r.paye).length;
+            const enAttente = repsFiltrees.filter(r => !r.paye).length;
+            const montantAttente = repsFiltrees.filter(r => !r.paye).reduce((sum, r) => sum + calculerTaxes(r.prix).total, 0);
+            
+            return {
+                revenuTotal: taxes.total,
+                revenuHT: revenuHT,
+                nbReparations: repsFiltrees.length,
+                prixMoyen: repsFiltrees.length > 0 ? taxes.total / repsFiltrees.length : 0,
+                enAttente: enAttente,
+                montantAttente: montantAttente,
+                nbPayes: nbPayes,
+                tauxPaiement: repsFiltrees.length > 0 ? (nbPayes / repsFiltrees.length) * 100 : 0
+            };
+        }
+
+        function initGraphiques() {
+            // Détruire les anciens graphiques s'ils existent
+            if (window.chartRevenusInstance) window.chartRevenusInstance.destroy();
+            if (window.chartTypesInstance) window.chartTypesInstance.destroy();
+            if (window.chartProblemesInstance) window.chartProblemesInstance.destroy();
+            if (window.chartEmployesInstance) window.chartEmployesInstance.destroy();
+            
+            const periode = typeof window.periodeStats === 'undefined' ? '7jours' : window.periodeStats;
+            const joursFiltre = periode === '7jours' ? 7 : (periode === '30jours' ? 30 : 365);
+            
+            // Graphique 1 : Revenus par jour
+            const ctxRevenus = document.getElementById('chartRevenus');
+            if (ctxRevenus) {
+                const donneesRevenus = genererDonneesRevenus(joursFiltre);
+                window.chartRevenusInstance = new Chart(ctxRevenus, {
+                    type: 'line',
+                    data: {
+                        labels: donneesRevenus.labels,
+                        datasets: [{
+                            label: 'Revenus (TTC)',
+                            data: donneesRevenus.data,
+                            borderColor: 'rgb(34, 197, 94)',
+                            backgroundColor: 'rgba(34, 197, 94, 0.1)',
+                            tension: 0.4,
+                            fill: true
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { display: false }
+                        },
+                        scales: {
+                            y: { beginAtZero: true, ticks: { callback: value => value + ' $' } }
+                        }
+                    }
+                });
+            }
+            
+            // Graphique 2 : Types d'appareils
+            const ctxTypes = document.getElementById('chartTypes');
+            if (ctxTypes) {
+                const donneesTypes = genererDonneesTypes(joursFiltre);
+                window.chartTypesInstance = new Chart(ctxTypes, {
+                    type: 'doughnut',
+                    data: {
+                        labels: donneesTypes.labels,
+                        datasets: [{
+                            data: donneesTypes.data,
+                            backgroundColor: [
+                                'rgb(239, 68, 68)',
+                                'rgb(59, 130, 246)',
+                                'rgb(34, 197, 94)',
+                                'rgb(251, 146, 60)',
+                                'rgb(168, 85, 247)',
+                                'rgb(236, 72, 153)'
+                            ]
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { position: 'bottom' }
+                        }
+                    }
+                });
+            }
+            
+            // Graphique 3 : Problèmes
+            const ctxProblemes = document.getElementById('chartProblemes');
+            if (ctxProblemes) {
+                const donneesProblemes = genererDonneesProblemes(joursFiltre);
+                window.chartProblemesInstance = new Chart(ctxProblemes, {
+                    type: 'bar',
+                    data: {
+                        labels: donneesProblemes.labels,
+                        datasets: [{
+                            label: 'Nombre de réparations',
+                            data: donneesProblemes.data,
+                            backgroundColor: 'rgb(59, 130, 246)'
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { display: false }
+                        },
+                        scales: {
+                            y: { beginAtZero: true, ticks: { stepSize: 1 } }
+                        }
+                    }
+                });
+            }
+            
+            // Graphique 4 : Employés
+            const ctxEmployes = document.getElementById('chartEmployes');
+            if (ctxEmployes) {
+                const donneesEmployes = genererDonneesEmployes(joursFiltre);
+                window.chartEmployesInstance = new Chart(ctxEmployes, {
+                    type: 'bar',
+                    data: {
+                        labels: donneesEmployes.labels,
+                        datasets: [{
+                            label: 'Réparations créées',
+                            data: donneesEmployes.data,
+                            backgroundColor: 'rgb(168, 85, 247)'
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        indexAxis: 'y',
+                        plugins: {
+                            legend: { display: false }
+                        },
+                        scales: {
+                            x: { beginAtZero: true, ticks: { stepSize: 1 } }
+                        }
+                    }
+                });
+            }
+        }
+
+        function genererDonneesRevenus(jours) {
+            const dateMin = new Date();
+            dateMin.setDate(dateMin.getDate() - jours);
+            
+            const revenusParJour = {};
+            const labels = [];
+            const data = [];
+            
+            // Initialiser tous les jours à 0
+            for (let i = jours - 1; i >= 0; i--) {
+                const date = new Date();
+                date.setDate(date.getDate() - i);
+                const dateStr = date.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+                revenusParJour[dateStr] = 0;
+                labels.push(dateStr);
+            }
+            
+            // Calculer les revenus
+            reparations.filter(r => {
+                const dateRep = new Date(r.date_entree);
+                return dateRep >= dateMin && r.paye;
+            }).forEach(r => {
+                const dateRep = new Date(r.date_entree);
+                const dateStr = dateRep.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+                if (revenusParJour.hasOwnProperty(dateStr)) {
+                    const taxes = calculerTaxes(r.prix);
+                    revenusParJour[dateStr] += taxes.total;
+                }
+            });
+            
+            labels.forEach(label => data.push(revenusParJour[label]));
+            
+            return { labels, data };
+        }
+
+        function genererDonneesTypes(jours) {
+            const dateMin = new Date();
+            dateMin.setDate(dateMin.getDate() - jours);
+            
+            const typesCount = {};
+            
+            reparations.filter(r => {
+                const dateRep = new Date(r.date_entree);
+                return dateRep >= dateMin;
+            }).forEach(r => {
+                typesCount[r.type_appareil] = (typesCount[r.type_appareil] || 0) + 1;
+            });
+            
+            return {
+                labels: Object.keys(typesCount),
+                data: Object.values(typesCount)
+            };
+        }
+
+        function genererDonneesProblemes(jours) {
+            const dateMin = new Date();
+            dateMin.setDate(dateMin.getDate() - jours);
+            
+            const problemesCount = {};
+            
+            reparations.filter(r => {
+                const dateRep = new Date(r.date_entree);
+                return dateRep >= dateMin;
+            }).forEach(r => {
+                problemesCount[r.probleme] = (problemesCount[r.probleme] || 0) + 1;
+            });
+            
+            // Trier et prendre top 5
+            const sorted = Object.entries(problemesCount).sort((a, b) => b[1] - a[1]).slice(0, 5);
+            
+            return {
+                labels: sorted.map(s => s[0]),
+                data: sorted.map(s => s[1])
+            };
+        }
+
+        function genererDonneesEmployes(jours) {
+            const dateMin = new Date();
+            dateMin.setDate(dateMin.getDate() - jours);
+            
+            const employesCount = {};
+            
+            reparations.filter(r => {
+                const dateRep = new Date(r.date_entree);
+                return dateRep >= dateMin && r.creer_par_nom;
+            }).forEach(r => {
+                employesCount[r.creer_par_nom] = (employesCount[r.creer_par_nom] || 0) + 1;
+            });
+            
+            return {
+                labels: Object.keys(employesCount),
+                data: Object.values(employesCount)
+            };
+        }
+
+        function renderAvis() {
+            if (!estProprietaire()) {
+                return '<div class="bg-red-50 border-l-4 border-red-500 p-6 rounded-xl">' +
+                    '<div class="flex items-center mb-4"><span class="text-4xl mr-4">👤</span>' +
+                    '<div><p class="text-xl font-bold text-red-800">Page Avis Clients - Accès Propriétaire</p>' +
+                    '<p class="text-red-700 mt-1">Cette section est réservée au propriétaire.</p></div></div></div>';
+            }
+            
+            let html = '<h2 class="text-4xl font-extrabold text-gray-800 mb-8">⭐ Avis Clients</h2>';
+            
+            // Statistiques globales
+            const stats = calculerStatsAvis();
+            html += '<div class="grid md:grid-cols-4 gap-6 mb-8">';
+            
+            html += '<div class="bg-gradient-to-br from-yellow-50 to-yellow-100 border-l-4 border-yellow-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-600 font-semibold mb-2">Note Moyenne</p>';
+            html += '<p class="text-4xl font-extrabold text-yellow-700">' + stats.noteMoyenne.toFixed(1) + ' ⭐</p>';
+            html += '<p class="text-sm text-yellow-600 mt-2">Sur 5 étoiles</p>';
+            html += '</div>';
+            
+            html += '<div class="bg-gradient-to-br from-green-50 to-green-100 border-l-4 border-green-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-600 font-semibold mb-2">Avis Positifs</p>';
+            html += '<p class="text-4xl font-extrabold text-green-700">' + stats.avisPositifs + '</p>';
+            html += '<p class="text-sm text-green-600 mt-2">' + stats.pourcentagePositif.toFixed(0) + '% (4-5 ⭐)</p>';
+            html += '</div>';
+            
+            html += '<div class="bg-gradient-to-br from-blue-50 to-blue-100 border-l-4 border-blue-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-600 font-semibold mb-2">Total Avis</p>';
+            html += '<p class="text-4xl font-extrabold text-blue-700">' + avis.length + '</p>';
+            html += '<p class="text-sm text-blue-600 mt-2">Tous types confondus</p>';
+            html += '</div>';
+            
+            html += '<div class="bg-gradient-to-br from-purple-50 to-purple-100 border-l-4 border-purple-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-600 font-semibold mb-2">Avis Google</p>';
+            html += '<p class="text-4xl font-extrabold text-purple-700">' + stats.avisGoogle + '</p>';
+            html += '<p class="text-sm text-purple-600 mt-2">Redirections réussies</p>';
+            html += '</div>';
+            
+            html += '</div>';
+            
+            // Instructions QR Code
+            html += '<div class="bg-gradient-to-r from-blue-50 to-purple-50 border-l-4 border-blue-500 p-6 rounded-xl shadow-lg mb-8">';
+            html += '<div class="flex items-start">';
+            html += '<div class="text-4xl mr-4">💡</div>';
+            html += '<div class="flex-1">';
+            html += '<h3 class="text-xl font-bold text-gray-800 mb-2">Comment collecter des avis ?</h3>';
+            html += '<p class="text-gray-700 mb-3">Un <strong>QR Code unique</strong> est automatiquement généré sur chaque ticket de réparation. Le client le scanne pour laisser son avis.</p>';
+            html += '<div class="bg-white rounded-lg p-4">';
+            html += '<p class="text-sm font-bold text-gray-800 mb-2">🎯 Système intelligent :</p>';
+            html += '<ul class="text-sm text-gray-700 space-y-1">';
+            html += '<li>✅ <strong>4-5 étoiles</strong> → Le client est redirigé vers Google Reviews</li>';
+            html += '<li>📝 <strong>1-3 étoiles</strong> → Feedback privé enregistré ici (n\'apparaît pas sur Google)</li>';
+            html += '</ul>';
+            html += '</div>';
+            html += '</div></div></div>';
+            
+            // Liste des avis
+            html += '<div class="bg-white rounded-xl shadow-lg p-6">';
+            html += '<h3 class="text-2xl font-bold text-gray-800 mb-6">Historique des avis</h3>';
+            
+            if (avis.length > 0) {
+                html += '<div class="space-y-4">';
+                avis.forEach(av => {
+                    const rep = reparations.find(r => r.id === av.reparation_id);
+                    const etoiles = '⭐'.repeat(av.note) + '☆'.repeat(5 - av.note);
+                    const couleur = av.note >= 4 ? 'green' : (av.note === 3 ? 'yellow' : 'red');
+                    const typeLabel = av.type_avis === 'google' ? '🌐 Redirigé vers Google' : '📝 Feedback privé';
+                    
+                    html += '<div class="border-2 border-gray-200 rounded-lg p-4 hover:border-' + couleur + '-300 transition">';
+                    html += '<div class="flex items-start justify-between mb-3">';
+                    html += '<div class="flex-1">';
+                    html += '<div class="flex items-center space-x-3 mb-2">';
+                    html += '<span class="text-2xl">' + etoiles + '</span>';
+                    html += '<span class="text-xs badge bg-' + couleur + '-100 text-' + couleur + '-800">' + av.note + '/5</span>';
+                    html += '<span class="text-xs badge bg-gray-100 text-gray-700">' + typeLabel + '</span>';
+                    html += '</div>';
+                    html += '<p class="font-bold text-gray-800">' + (av.client_nom || 'Client anonyme') + '</p>';
+                    html += '<p class="text-sm text-gray-600">Réparation: ' + av.numero_reparation + (rep ? ' - ' + rep.modele : '') + '</p>';
+                    html += '</div>';
+                    html += '<div class="text-right text-sm text-gray-500">';
+                    html += new Date(av.date_creation).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
+                    html += '</div>';
+                    html += '</div>';
+                    
+                    if (av.commentaire) {
+                        html += '<div class="bg-gray-50 rounded p-3 text-sm text-gray-700 italic">';
+                        html += '"' + av.commentaire + '"';
+                        html += '</div>';
+                    }
+                    
+                    html += '</div>';
+                });
+                html += '</div>';
+            } else {
+                html += '<div class="text-center py-12">';
+                html += '<div class="text-6xl mb-4">💭</div>';
+                html += '<p class="text-xl text-gray-500 mb-2">Aucun avis pour le moment</p>';
+                html += '<p class="text-gray-400">Les avis apparaîtront ici dès que vos clients scanneront le QR code sur leurs tickets.</p>';
+                html += '</div>';
+            }
+            
+            html += '</div>';
+            
+            return html;
+        }
+
+        function calculerStatsAvis() {
+            if (avis.length === 0) {
+                return {
+                    noteMoyenne: 0,
+                    avisPositifs: 0,
+                    pourcentagePositif: 0,
+                    avisGoogle: 0
+                };
+            }
+            
+            const sommeNotes = avis.reduce((sum, av) => sum + av.note, 0);
+            const avisPositifs = avis.filter(av => av.note >= 4).length;
+            const avisGoogle = avis.filter(av => av.type_avis === 'google').length;
+            
+            return {
+                noteMoyenne: sommeNotes / avis.length,
+                avisPositifs: avisPositifs,
+                pourcentagePositif: (avisPositifs / avis.length) * 100,
+                avisGoogle: avisGoogle
+            };
+        }
+
+        function renderClients() {
+            const clientsFiltres = clients.filter(c => 
+                !searchTerm || 
+                c.nom.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                c.telephone.includes(searchTerm) ||
+                (c.email && c.email.toLowerCase().includes(searchTerm.toLowerCase()))
+            );
+
+            let html = '<div class="flex items-center justify-between mb-8">';
+            html += '<h2 class="text-4xl font-extrabold text-gray-800">Gestion des Clients</h2>';
+            html += '<button onclick="openModal(\'ajouterClient\')" class="btn-primary text-white px-8 py-4 rounded-xl font-bold text-lg shadow-lg">➕ Nouveau Client</button></div>';
+            
+            html += '<div class="mb-6"><input type="text" id="searchInput" placeholder="🔍 Rechercher un client (nom, téléphone, email)..." value="' + searchTerm + '" ';
+            html += 'class="w-full px-6 py-4 text-lg border-2 border-gray-300 rounded-xl focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" ';
+            html += 'oninput="searchTerm = this.value; render();"></div>';
+            
+            html += '<div class="bg-white rounded-xl shadow-lg overflow-hidden"><div class="overflow-x-auto"><table class="w-full">';
+            html += '<thead class="gradient-bg text-white"><tr>';
+            html += '<th class="px-6 py-4 text-left font-bold">NOM</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">TÉLÉPHONE</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">EMAIL</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">RÉPARATIONS</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">ACTIONS</th></tr></thead>';
+            html += '<tbody class="divide-y divide-gray-200">';
+            
+            if (clientsFiltres.length > 0) {
+                clientsFiltres.forEach((client, idx) => {
+                    const repsClient = reparations.filter(r => r.client_id === client.id);
+                    html += '<tr class="' + (idx % 2 === 0 ? 'bg-gray-50' : 'bg-white') + ' hover:bg-red-50 transition">';
+                    html += '<td class="px-6 py-4 font-bold text-gray-800">' + client.nom + '</td>';
+                    html += '<td class="px-6 py-4 text-gray-700">' + client.telephone + '</td>';
+                    html += '<td class="px-6 py-4 text-gray-700">' + (client.email || '-') + '</td>';
+                    html += '<td class="px-6 py-4">';
+                    html += '<button onclick="voirReparationsClient(' + client.id + ')" class="badge bg-gradient-to-r from-blue-500 to-red-500 text-white hover:from-blue-600 hover:to-red-600 transition cursor-pointer">';
+                    html += repsClient.length + ' réparation(s)</button></td>';
+                    html += '<td class="px-6 py-4">';
+                    if (estProprietaire()) {
+                        html += '<button onclick="supprimerClient(' + client.id + ')" class="text-red-600 hover:text-red-800 font-bold hover:underline">🗑️ Supprimer</button>';
+                    } else {
+                        html += '<span class="text-gray-400">-</span>';
+                    }
+                    html += '</td>';
+                    html += '</tr>';
+                });
+            } else {
+                html += '<tr><td colspan="5" class="px-6 py-12 text-center text-gray-500 text-lg">';
+                html += (searchTerm ? 'Aucun client trouvé pour cette recherche' : 'Aucun client. Cliquez sur "Nouveau Client" pour commencer.');
+                html += '</td></tr>';
+            }
+            
+            html += '</tbody></table></div></div>';
+            html += '<div class="mt-4 text-gray-600 font-semibold">Total: ' + clientsFiltres.length + ' client(s) ' + (searchTerm ? '(filtrés)' : '') + '</div>';
+            
+            return html;
+        }
+
+        function renderKanbanView() {
+            const statuts = ['Reçu', 'En diagnostic', 'En réparation', 'Prêt'];
+            const colors = {
+                'Reçu': 'from-yellow-400 to-yellow-500',
+                'En diagnostic': 'from-blue-400 to-blue-500',
+                'En réparation': 'from-orange-400 to-orange-500',
+                'Prêt': 'from-green-400 to-green-500'
+            };
+            
+            let html = '<div class="overflow-x-auto pb-4">';
+            html += '<div class="flex space-x-4 min-w-max">';
+            
+            statuts.forEach(statut => {
+                const repsParStatut = reparations.filter(r => r.statut === statut);
+                
+                html += '<div class="flex-1 min-w-[320px] bg-gray-50 rounded-xl p-4">';
+                html += '<div class="flex items-center justify-between mb-4">';
+                html += '<h3 class="text-xl font-bold text-gray-800">' + statut + '</h3>';
+                html += '<span class="badge bg-gradient-to-r ' + colors[statut] + ' text-white text-lg">' + repsParStatut.length + '</span>';
+                html += '</div>';
+                
+                html += '<div class="space-y-3 max-h-[70vh] overflow-y-auto">';
+                
+                if (repsParStatut.length > 0) {
+                    repsParStatut.forEach(rep => {
+                        const client = clients.find(c => c.id === rep.client_id);
+                        const taxes = calculerTaxes(rep.prix);
+                        
+                        html += '<div class="bg-white p-4 rounded-lg shadow hover:shadow-lg transition cursor-pointer border-2 border-transparent hover:border-red-300">';
+                        
+                        // Numéro et statut paiement
+                        html += '<div class="flex items-center justify-between mb-3">';
+                        html += '<span class="text-xs font-mono bg-gray-100 px-2 py-1 rounded">' + rep.numero_reparation + '</span>';
+                        html += rep.paye ? 
+                            '<span class="text-xs badge bg-green-500 text-white">💰 Payé</span>' :
+                            '<span class="text-xs badge bg-red-500 text-white">❌ Non payé</span>';
+                        html += '</div>';
+                        
+                        // Client
+                        html += '<h4 class="font-bold text-gray-800 mb-1">' + (client ? client.nom : 'Client inconnu') + '</h4>';
+                        html += '<p class="text-sm text-gray-600 mb-2">' + (client ? client.telephone : '') + '</p>';
+                        
+                        // Appareil et problème
+                        html += '<div class="bg-blue-50 p-2 rounded mb-2">';
+                        html += '<p class="text-sm font-semibold text-blue-900">' + rep.modele + '</p>';
+                        html += '<p class="text-xs text-blue-700">' + rep.probleme + '</p>';
+                        html += '</div>';
+                        
+                        // Prix
+                        html += '<div class="flex items-center justify-between mb-3">';
+                        html += '<span class="text-sm text-gray-600">Prix TTC:</span>';
+                        html += '<span class="text-lg font-bold text-green-600">' + taxes.total.toFixed(2) + ' $</span>';
+                        html += '</div>';
+                        
+                        // Date d'entrée
+                        if (rep.date_entree) {
+                            const joursEcoules = Math.floor((new Date() - new Date(rep.date_entree)) / (1000 * 60 * 60 * 24));
+                            const couleurJours = joursEcoules > 7 ? 'text-red-600' : (joursEcoules > 3 ? 'text-orange-600' : 'text-gray-600');
+                            html += '<p class="text-xs ' + couleurJours + ' mb-3">📅 Il y a ' + joursEcoules + ' jour(s)</p>';
+                        }
+                        
+                        // Actions rapides
+                        html += '<div class="flex space-x-2">';
+                        
+                        // Changer statut
+                        html += '<select onchange="changerStatut(' + rep.id + ', this.value); this.value=\'' + statut + '\';" class="flex-1 text-xs px-2 py-1 border-2 border-gray-300 rounded font-semibold focus:ring-2 focus:ring-red-300">';
+                        ['Reçu', 'En diagnostic', 'Pièces commandées', 'En réparation', 'Prêt', 'Livré'].forEach(s => {
+                            html += '<option value="' + s + '" ' + (rep.statut === s ? 'selected' : '') + '>' + s + '</option>';
+                        });
+                        html += '</select>';
+                        
+                        // Marquer payé
+                        if (!rep.paye) {
+                            html += '<button onclick="marquerPaye(' + rep.id + ')" class="bg-green-500 hover:bg-green-600 text-white text-xs px-3 py-1 rounded font-bold transition" title="Marquer payé">💰</button>';
+                        }
+                        
+                        // Imprimer
+                        html += '<button onclick="imprimerTicket(' + rep.id + ')" class="bg-purple-500 hover:bg-purple-600 text-white text-xs px-3 py-1 rounded font-bold transition" title="Imprimer ticket">🏷️</button>';
+                        
+                        html += '</div>';
+                        
+                        html += '</div>';
+                    });
+                } else {
+                    html += '<div class="bg-white p-6 rounded-lg text-center text-gray-400">';
+                    html += '<p class="text-sm">Aucune réparation</p>';
+                    html += '</div>';
+                }
+                
+                html += '</div>';
+                html += '</div>';
+            });
+            
+            html += '</div></div>';
+            return html;
+        }
+
+        function renderReparations() {
+            let reparationsFiltrees = reparations;
+            let clientFiltre = null;
+            
+            if (filtreClientId) {
+                reparationsFiltrees = reparations.filter(r => r.client_id === filtreClientId);
+                clientFiltre = clients.find(c => c.id === filtreClientId);
+            }
+
+            let html = '<div class="flex items-center justify-between mb-8">';
+            html += '<div><h2 class="text-4xl font-extrabold text-gray-800">Gestion des Réparations</h2>';
+            if (clientFiltre) {
+                html += '<div class="mt-2 flex items-center space-x-2">';
+                html += '<span class="text-lg text-gray-600">Filtre actif: </span>';
+                html += '<span class="badge bg-gradient-to-r from-red-500 to-blue-700 text-white">' + clientFiltre.nom + '</span>';
+                html += '<button onclick="filtreClientId = null; render();" class="text-sm text-red-600 hover:text-red-800 font-bold hover:underline ml-2">✕ Retirer le filtre</button>';
+                html += '</div>';
+            }
+            html += '</div>';
+            html += '<div class="flex space-x-3">';
+            html += '<button onclick="modeKanban = !modeKanban; render();" class="' + (modeKanban ? 'bg-gradient-to-r from-blue-500 to-blue-600' : 'bg-gray-300') + ' text-white px-6 py-4 rounded-xl font-bold text-lg shadow-lg transition hover:opacity-90">' + (modeKanban ? '📊 Vue Kanban' : '📋 Vue Liste') + '</button>';
+            html += '<button onclick="openModal(\'ajouterReparation\')" class="btn-primary text-white px-8 py-4 rounded-xl font-bold text-lg shadow-lg">➕ Nouvelle Réparation</button></div></div>';
+            
+            // Si mode Kanban, utiliser la vue Kanban
+            if (modeKanban && !filtreClientId) {
+                html += renderKanbanView();
+                return html;
+            }
+            
+            // Sinon, vue liste normale
+            html += '<div class="space-y-6">';
+            
+            if (reparationsFiltrees.length > 0) {
+                reparationsFiltrees.slice().reverse().forEach(rep => {
+                    const client = clients.find(c => c.id === rep.client_id);
+                    const taxes = calculerTaxes(rep.prix);
+                    const colors = {'Reçu':'#FEF3C7;color:#92400E','En cours':'#DBEAFE;color:#1E40AF','En diagnostic':'#FEF3C7;color:#92400E','Pièces commandées':'#E9D5FF;color:#6B21A8','En réparation':'#FFEDD5;color:#9A3412','Prêt':'#D1FAE5;color:#065F46','Livré':'#E5E7EB;color:#374151'};
+                    
+                    html += '<div class="bg-white p-6 rounded-xl shadow-lg card-hover">';
+                    html += '<div class="flex items-start justify-between mb-4">';
+                    html += '<div class="flex-1"><div class="flex items-center space-x-3 mb-2">';
+                    html += '<h3 class="text-2xl font-bold text-gray-800">' + (client ? client.nom : 'Client inconnu') + '</h3>';
+                    html += '<span class="text-gray-500">•</span>';
+                    html += '<span class="text-gray-600 font-semibold">' + (client ? client.telephone : '') + '</span></div>';
+                    
+                    html += '<div class="grid md:grid-cols-2 gap-4 mt-4 text-sm">';
+                    html += '<div class="bg-gray-50 p-3 rounded-lg"><span class="text-gray-600">Appareil:</span><span class="font-bold text-gray-800 ml-2">' + rep.modele + '</span></div>';
+                    html += '<div class="bg-gray-50 p-3 rounded-lg"><span class="text-gray-600">Type:</span><span class="font-bold text-gray-800 ml-2">' + rep.type_appareil + '</span></div>';
+                    html += '<div class="bg-gray-50 p-3 rounded-lg"><span class="text-gray-600">Problème:</span><span class="font-bold text-gray-800 ml-2">' + rep.probleme + '</span></div>';
+                    
+                    if (rep.frais_diagnostic > 0) {
+                        html += '<div class="bg-red-50 p-3 rounded-lg"><span class="text-gray-600">Frais diagnostic:</span><span class="font-bold text-red-700 ml-2">' + rep.frais_diagnostic.toFixed(2) + ' $ (déduit)</span></div>';
+                    }
+                    
+                    if (rep.imei) {
+                        html += '<div class="bg-gray-50 p-3 rounded-lg"><span class="text-gray-600">IMEI:</span><span class="font-bold text-gray-800 ml-2">' + rep.imei + '</span></div>';
+                    }
+                    
+                    html += '<div class="bg-gradient-to-r from-green-50 to-green-100 p-3 rounded-lg"><span class="text-gray-600">Prix HT:</span><span class="font-bold text-green-700 text-lg ml-2">' + rep.prix.toFixed(2) + ' $</span></div>';
+                    html += '<div class="bg-gradient-to-r from-blue-50 to-blue-100 p-3 rounded-lg"><span class="text-gray-600">Total TTC:</span><span class="font-bold text-blue-700 text-lg ml-2">' + taxes.total.toFixed(2) + ' $</span></div>';
+                    
+                    if (rep.date_entree) {
+                        html += '<div class="bg-blue-50 p-3 rounded-lg"><span class="text-gray-600">Date d\'entrée:</span><span class="font-bold text-blue-700 ml-2">' + new Date(rep.date_entree).toLocaleDateString('fr-FR') + '</span></div>';
+                    }
+                    
+                    if (rep.date_sortie) {
+                        html += '<div class="bg-green-50 p-3 rounded-lg"><span class="text-gray-600">Date de sortie:</span><span class="font-bold text-green-700 ml-2">' + new Date(rep.date_sortie).toLocaleDateString('fr-FR') + '</span></div>';
+                    }
+                    
+                    html += '</div>';
+                    
+                    if (rep.diagnostic) {
+                        html += '<div class="mt-3 p-4 bg-blue-50 border-l-4 border-blue-500 rounded">';
+                        html += '<span class="font-bold text-blue-800">Diagnostic:</span>';
+                        html += '<span class="text-gray-700 ml-2">' + rep.diagnostic + '</span></div>';
+                    }
+                    
+                    if (rep.notes) {
+                        html += '<div class="mt-2 p-4 bg-yellow-50 border-l-4 border-yellow-500 rounded">';
+                        html += '<span class="font-bold text-yellow-800">Notes:</span>';
+                        html += '<span class="text-gray-700 ml-2">' + rep.notes + '</span></div>';
+                    }
+                    
+                    html += '</div>';
+                    
+                    html += '<div class="flex flex-col items-end space-y-3 ml-6">';
+                    html += '<span class="badge shadow-sm" style="background:' + (colors[rep.statut] || 'background:#E5E7EB;color:#374151') + '">' + rep.statut + '</span>';
+                    html += rep.paye ? 
+                        '<span class="badge bg-gradient-to-r from-green-500 to-green-600 text-white shadow-md">✓ Payé</span>' :
+                        '<span class="badge bg-gradient-to-r from-red-500 to-red-600 text-white shadow-md">❌ Non payé</span>';
+                    html += '</div></div>';
+                    
+                    html += '<div class="flex flex-wrap gap-3 pt-4 border-t-2 border-gray-200">';
+                    html += '<select onchange="changerStatut(' + rep.id + ', this.value)" class="flex-1 min-w-[220px] px-4 py-3 border-2 border-gray-300 rounded-lg font-bold text-gray-700 focus:ring-4 focus:ring-red-300 transition">';
+                    ['Reçu', 'En diagnostic', 'Pièces commandées', 'En réparation', 'Prêt', 'Livré'].forEach(s => {
+                        html += '<option value="' + s + '" ' + (rep.statut === s ? 'selected' : '') + '>' + s + '</option>';
+                    });
+                    html += '</select>';
+                    
+                    if (!rep.paye) {
+                        html += '<button onclick="marquerPaye(' + rep.id + ')" class="bg-gradient-to-r from-green-500 to-green-600 text-white px-6 py-3 rounded-lg font-bold hover:from-green-600 hover:to-green-700 transition shadow-md">💰 Marquer Payé</button>';
+                    }
+                    
+                    html += '<button onclick="imprimerFacture(' + rep.id + ')" class="bg-gradient-to-r from-blue-500 to-blue-600 text-white px-6 py-3 rounded-lg font-bold hover:from-blue-600 hover:to-blue-700 transition shadow-md">🖨️ Facture</button>';
+                    html += '<button onclick="imprimerTicket(' + rep.id + ')" class="bg-gradient-to-r from-purple-500 to-purple-600 text-white px-6 py-3 rounded-lg font-bold hover:from-purple-600 hover:to-purple-700 transition shadow-md">🏷️ Ticket</button>';
+                    
+                    if (estProprietaire()) {
+                        html += '<button onclick="supprimerReparation(' + rep.id + ')" class="bg-gradient-to-r from-red-500 to-red-600 text-white px-6 py-3 rounded-lg font-bold hover:from-red-600 hover:to-red-700 transition shadow-md">🗑️ Supprimer</button>';
+                    }
+                    
+                    html += '</div></div>';
+                });
+            } else {
+                html += '<div class="bg-white p-16 rounded-xl shadow-lg text-center">';
+                html += '<p class="text-2xl text-gray-500 mb-4">' + (filtreClientId ? 'Aucune réparation pour ce client' : 'Aucune réparation enregistrée') + '</p>';
+                html += '<p class="text-gray-400">Cliquez sur "Nouvelle Réparation" pour commencer</p></div>';
+            }
+            
+            html += '</div>';
+            return html;
+        }
+
+        function renderInventaire() {
+            let html = '<div class="flex items-center justify-between mb-8">';
+            html += '<h2 class="text-4xl font-extrabold text-gray-800">Inventaire des Pièces</h2>';
+            html += '<button onclick="openModal(\'ajouterPiece\')" class="btn-primary text-white px-8 py-4 rounded-xl font-bold text-lg shadow-lg">➕ Nouvelle Pièce</button></div>';
+            
+            html += '<div class="bg-white rounded-xl shadow-lg overflow-hidden"><div class="overflow-x-auto"><table class="w-full">';
+            html += '<thead class="gradient-bg text-white"><tr>';
+            html += '<th class="px-6 py-4 text-left font-bold">PIÈCE</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">CATÉGORIE</th>';
+            html += '<th class="px-6 py-4 text-center font-bold">QUANTITÉ</th>';
+            html += '<th class="px-6 py-4 text-center font-bold">PRIX</th>';
+            html += '<th class="px-6 py-4 text-center font-bold">STATUT</th>';
+            html += '<th class="px-6 py-4 text-center font-bold">ACTIONS</th></tr></thead>';
+            html += '<tbody class="divide-y divide-gray-200">';
+            
+            inventaire.forEach((piece, idx) => {
+                const stockBas = piece.quantite === 1;
+                html += '<tr class="' + (stockBas ? 'bg-red-50' : (idx % 2 === 0 ? 'bg-gray-50' : 'bg-white')) + ' hover:bg-red-50 transition">';
+                html += '<td class="px-6 py-4 font-bold text-gray-800">' + piece.nom + '</td>';
+                html += '<td class="px-6 py-4"><span class="badge bg-red-100 text-red-800">' + piece.categorie + '</span></td>';
+                html += '<td class="px-6 py-4 text-center"><span class="text-2xl font-extrabold ' + (stockBas ? 'text-red-600' : 'text-gray-800') + '">' + piece.quantite + '</span></td>';
+                html += '<td class="px-6 py-4 text-center">';
+                html += '<div class="flex items-center justify-center space-x-2">';
+                html += '<span class="text-xl font-bold text-gray-800">' + piece.prix.toFixed(2) + ' $</span>';
+                html += '<button onclick="modifierPrix(' + piece.id + ')" class="text-blue-600 hover:text-blue-800 font-bold text-sm">✏️</button>';
+                html += '</div></td>';
+                html += '<td class="px-6 py-4 text-center">';
+                html += stockBas ? 
+                    '<span class="badge bg-gradient-to-r from-red-500 to-red-600 text-white shadow-md">⚠️ CRITIQUE</span>' :
+                    '<span class="badge bg-gradient-to-r from-green-500 to-green-600 text-white shadow-md">✓ OK</span>';
+                html += '</td>';
+                html += '<td class="px-6 py-4"><div class="flex items-center justify-center space-x-2">';
+                // Bouton - : Propriétaire seulement
+                if (estProprietaire()) {
+                    html += '<button onclick="modifierQuantite(' + piece.id + ', -1)" class="w-8 h-8 bg-red-500 text-white rounded-full font-bold hover:bg-red-600 transition shadow">-</button>';
+                }
+                // Bouton + : Tout le monde
+                html += '<button onclick="modifierQuantite(' + piece.id + ', 1)" class="w-8 h-8 bg-green-500 text-white rounded-full font-bold hover:bg-green-600 transition shadow">+</button>';
+                // Bouton 🗑️ : Propriétaire seulement
+                if (estProprietaire()) {
+                    html += '<button onclick="supprimerPiece(' + piece.id + ')" class="w-8 h-8 bg-gray-500 text-white rounded-full font-bold hover:bg-gray-700 transition shadow" title="Supprimer">🗑️</button>';
+                }
+                html += '</div></td></tr>';
+            });
+            
+            html += '</tbody></table></div></div>';
+            return html;
+        }
+
+        function renderCommandes() {
+            const totalHT = commandes.reduce((sum, cmd) => sum + cmd.prix_ht, 0);
+            const totalTPS = commandes.reduce((sum, cmd) => sum + cmd.tps, 0);
+            const totalTVQ = commandes.reduce((sum, cmd) => sum + cmd.tvq, 0);
+            const totalTTC = commandes.reduce((sum, cmd) => sum + cmd.prix_ttc, 0);
+
+            let html = '<div class="flex items-center justify-between mb-8">';
+            html += '<h2 class="text-4xl font-extrabold text-gray-800">Mes Commandes</h2>';
+            html += '<button onclick="openModal(\'ajouterCommande\')" class="btn-primary text-white px-8 py-4 rounded-xl font-bold text-lg shadow-lg">➕ Nouvelle Commande</button></div>';
+            
+            if (commandes.length > 0) {
+                html += '<div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">';
+                html += '<div class="bg-gradient-to-br from-green-50 to-green-100 border-l-4 border-green-500 p-6 rounded-xl shadow-lg">';
+                html += '<p class="text-gray-600 font-semibold mb-2">Total HT</p>';
+                html += '<p class="text-3xl font-extrabold text-green-700">' + totalHT.toFixed(2) + ' $</p></div>';
+                html += '<div class="bg-gradient-to-br from-blue-50 to-blue-100 border-l-4 border-blue-500 p-6 rounded-xl shadow-lg">';
+                html += '<p class="text-gray-600 font-semibold mb-2">Total TPS</p>';
+                html += '<p class="text-3xl font-extrabold text-blue-700">' + totalTPS.toFixed(2) + ' $</p></div>';
+                html += '<div class="bg-gradient-to-br from-purple-50 to-purple-100 border-l-4 border-purple-500 p-6 rounded-xl shadow-lg">';
+                html += '<p class="text-gray-600 font-semibold mb-2">Total TVQ</p>';
+                html += '<p class="text-3xl font-extrabold text-purple-700">' + totalTVQ.toFixed(2) + ' $</p></div>';
+                html += '<div class="bg-gradient-to-br from-orange-50 to-orange-100 border-l-4 border-orange-500 p-6 rounded-xl shadow-lg">';
+                html += '<p class="text-gray-600 font-semibold mb-2">Total TTC</p>';
+                html += '<p class="text-3xl font-extrabold text-orange-700">' + totalTTC.toFixed(2) + ' $</p></div></div>';
+            }
+            
+            html += '<div class="bg-white rounded-xl shadow-lg overflow-hidden"><div class="overflow-x-auto"><table class="w-full">';
+            html += '<thead class="gradient-bg text-white"><tr>';
+            html += '<th class="px-6 py-4 text-left font-bold">N° COMMANDE</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">JOUR</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">DATE</th>';
+            html += '<th class="px-6 py-4 text-right font-bold">PRIX HT</th>';
+            html += '<th class="px-6 py-4 text-right font-bold">TPS (5%)</th>';
+            html += '<th class="px-6 py-4 text-right font-bold">TVQ (9.975%)</th>';
+            html += '<th class="px-6 py-4 text-right font-bold">TOTAL TTC</th>';
+            html += '<th class="px-6 py-4 text-center font-bold">ACTION</th></tr></thead>';
+            html += '<tbody class="divide-y divide-gray-200">';
+            
+            if (commandes.length > 0) {
+                commandes.slice().reverse().forEach((cmd, idx) => {
+                    html += '<tr class="' + (idx % 2 === 0 ? 'bg-gray-50' : 'bg-white') + ' hover:bg-red-50 transition">';
+                    html += '<td class="px-6 py-4 font-mono text-sm text-blue-600">' + cmd.numero_commande + '</td>';
+                    html += '<td class="px-6 py-4 font-bold text-gray-800">' + cmd.jour + '</td>';
+                    html += '<td class="px-6 py-4 text-gray-700">' + new Date(cmd.date).toLocaleDateString('fr-FR') + '</td>';
+                    html += '<td class="px-6 py-4 text-right text-gray-700">' + cmd.prix_ht.toFixed(2) + ' $</td>';
+                    html += '<td class="px-6 py-4 text-right text-gray-700">' + cmd.tps.toFixed(2) + ' $</td>';
+                    html += '<td class="px-6 py-4 text-right text-gray-700">' + cmd.tvq.toFixed(2) + ' $</td>';
+                    html += '<td class="px-6 py-4 text-right font-bold text-gray-800 text-lg">' + cmd.prix_ttc.toFixed(2) + ' $</td>';
+                    html += '<td class="px-6 py-4 text-center">';
+                    if (estProprietaire()) {
+                        html += '<button onclick="supprimerCommande(' + cmd.id + ')" class="text-red-600 hover:text-red-800 font-bold hover:underline">🗑️ Supprimer</button>';
+                    } else {
+                        html += '<span class="text-gray-400">-</span>';
+                    }
+                    html += '</td></tr>';
+                });
+            } else {
+                html += '<tr><td colspan="8" class="px-6 py-12 text-center text-gray-500 text-lg">';
+                html += 'Aucune commande enregistrée. Cliquez sur "Nouvelle Commande" pour commencer.</td></tr>';
+            }
+            
+            html += '</tbody></table></div></div>';
+            html += '<div class="mt-4 text-gray-600 font-semibold">Total: ' + commandes.length + ' commande(s)</div>';
+            
+            return html;
+        }
+
+        function renderRapports() {
+            if (!estProprietaire()) {
+                return '<div class="bg-blue-50 border-l-4 border-blue-500 p-6 rounded-xl">' +
+                    '<div class="flex items-center mb-4"><span class="text-4xl mr-4">👤</span>' +
+                    '<div><p class="text-xl font-bold text-blue-800">Page Rapports - Accès Propriétaire</p>' +
+                    '<p class="text-blue-700 mt-1">Cette section est réservée au propriétaire.</p></div></div></div>';
+            }
+            
+            const stats = calculerStats();
+            const piecesBas = inventaire.filter(i => i.quantite === 1);
+            const paiementsAvecTaxes = calculerTaxes(stats.paiementsAttente);
+            const revenusAvecTaxes = calculerTaxes(stats.revenusEncaisses);
+            
+            let html = '<h2 class="text-4xl font-extrabold text-gray-800 mb-8">Rapports & Statistiques</h2>';
+            html += '<div class="grid md:grid-cols-3 gap-6 mb-8">';
+            html += '<div class="bg-gradient-to-br from-green-50 to-green-100 p-6 rounded-xl shadow-lg border-l-4 border-green-500">';
+            html += '<div class="text-gray-700 font-semibold mb-2">Revenus Encaissés</div>';
+            html += '<div class="text-4xl font-extrabold text-green-700">' + revenusAvecTaxes.total.toFixed(2) + ' $</div>';
+            html += '<div class="text-sm text-green-600 mt-2">💰 Déjà reçu (TTC)</div>';
+            html += '<div class="text-xs text-gray-600 mt-1">HT: ' + stats.revenusEncaisses.toFixed(2) + ' $ + Taxes: ' + (revenusAvecTaxes.tps + revenusAvecTaxes.tvq).toFixed(2) + ' $</div></div>';
+            
+            html += '<div class="bg-gradient-to-br from-orange-50 to-orange-100 p-6 rounded-xl shadow-lg border-l-4 border-orange-500">';
+            html += '<div class="text-gray-700 font-semibold mb-2">Paiements en Attente</div>';
+            html += '<div class="text-4xl font-extrabold text-orange-700">' + paiementsAvecTaxes.total.toFixed(2) + ' $</div>';
+            html += '<div class="text-sm text-orange-600 mt-2">⏳ À recevoir (TTC)</div>';
+            html += '<div class="text-xs text-gray-600 mt-1">HT: ' + stats.paiementsAttente.toFixed(2) + ' $ + Taxes: ' + (paiementsAvecTaxes.tps + paiementsAvecTaxes.tvq).toFixed(2) + ' $</div></div>';
+            
+            html += '<div class="bg-gradient-to-br from-blue-50 to-blue-100 p-6 rounded-xl shadow-lg border-l-4 border-blue-500">';
+            html += '<div class="text-gray-700 font-semibold mb-2">Total Réparations</div>';
+            html += '<div class="text-4xl font-extrabold text-blue-700">' + stats.totalReparations + '</div>';
+            html += '<div class="text-sm text-blue-600 mt-2">📊 Toutes réparations</div></div></div>';
+            
+            if (piecesBas.length > 0) {
+                html += '<div class="bg-white p-6 rounded-xl shadow-lg">';
+                html += '<h3 class="text-2xl font-bold mb-6 text-gray-800 flex items-center">';
+                html += '<span class="text-3xl mr-3">⚠️</span>Alertes Inventaire - Stock Critique à 1 Unité</h3>';
+                html += '<div class="grid md:grid-cols-2 gap-4">';
+                piecesBas.forEach(piece => {
+                    html += '<div class="bg-gradient-to-r from-red-50 to-orange-50 border-l-4 border-red-500 p-4 rounded-lg">';
+                    html += '<div class="font-bold text-gray-800 text-lg">' + piece.nom + '</div>';
+                    html += '<div class="text-sm text-gray-600 mt-1">' + piece.categorie + '</div>';
+                    html += '<div class="mt-2 flex items-center justify-between">';
+                    html += '<span class="text-red-700 font-bold">Stock: ' + piece.quantite + ' - URGENT</span>';
+                    html += '<span class="text-sm text-gray-600">' + (piece.fournisseur || 'Pas de fournisseur') + '</span>';
+                    html += '</div></div>';
+                });
+                html += '</div></div>';
+            } else {
+                html += '<div class="bg-gradient-to-r from-green-50 to-green-100 border-l-4 border-green-500 p-6 rounded-xl">';
+                html += '<div class="flex items-center"><span class="text-3xl mr-4">✓</span>';
+                html += '<p class="text-xl font-bold text-green-800">Tous les stocks sont au dessus du seuil critique</p></div></div>';
+            }
+            
+            return html;
+        }
+
+        function renderParametres() {
+            let html = '<h2 class="text-4xl font-extrabold text-gray-800 mb-8">Paramètres et Listes</h2>';
+            
+            if (estProprietaire()) {
+                html += '<div class="mb-6 p-6 bg-yellow-50 border-l-4 border-yellow-500 rounded-xl">';
+                html += '<h3 class="text-xl font-bold text-yellow-800 mb-3">⚠️ Zone Administrateur</h3>';
+                html += '<p class="text-yellow-700 mb-4">Réinitialiser complètement l\'application</p>';
+                html += '<button onclick="if(confirm(\'⚠️ ATTENTION : Ceci effacera TOUTES les données. Continuer?\')) { localStorage.clear(); location.reload(); }" ';
+                html += 'class="bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-lg font-bold transition">🔄 Réinitialiser l\'Application</button></div>';
+            }
+            
+            html += '<div class="grid md:grid-cols-2 gap-6">';
+            html += renderListeGestion('Types d\'appareils', 'types', TYPES_APPAREILS, true);
+            html += renderListeGestion('Modèles', 'modeles', MODELES, true);
+            html += renderListeGestion('Problèmes courants', 'problemes', PROBLEMES_COURANTS, true);
+            html += renderListeGestion('Catégories de pièces', 'categories', CATEGORIES_PIECES, false);
+            html += '</div>';
+            
+            return html;
+        }
+
+        function renderListeGestion(titre, type, liste, allowImport) {
+            let html = '<div class="bg-white p-6 rounded-xl shadow-lg">';
+            html += '<h3 class="text-2xl font-bold mb-4 text-gray-800">' + titre + '</h3>';
+            
+            if (allowImport) {
+                html += '<div class="mb-4 p-4 bg-blue-50 border-2 border-dashed border-blue-300 rounded-lg">';
+                html += '<label class="block text-sm font-bold text-blue-800 mb-2">📥 Importer depuis Excel/CSV</label>';
+                html += '<input type="file" accept=".xlsx,.xls,.csv" onchange="importerFichier(event, \'' + type + '\')" ';
+                html += 'class="w-full text-sm text-gray-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-700 cursor-pointer">';
+                html += '<p class="text-xs text-gray-600 mt-2">Le fichier doit contenir une colonne "' + (type === 'modeles' ? 'Modèle' : 'Problème') + '"</p></div>';
+            }
+            
+            html += '<form onsubmit="event.preventDefault(); ajouterDansListe(\'' + type + '\', this.nouvelItem.value); this.reset();" class="mb-4">';
+            html += '<div class="flex space-x-2">';
+            html += '<input type="text" name="nouvelItem" required class="flex-1 px-4 py-2 border-2 border-gray-300 rounded-lg focus:ring-2 focus:ring-red-300 focus:border-red-500" placeholder="Ajouter un élément...">';
+            html += '<button type="submit" class="bg-gradient-to-r from-green-500 to-green-600 text-white px-6 py-2 rounded-lg font-bold hover:from-green-600 hover:to-green-700 transition">➕</button>';
+            html += '</div></form>';
+            
+            html += '<div class="max-h-96 overflow-y-auto space-y-2">';
+            liste.forEach(item => {
+                html += '<div class="flex items-center justify-between p-3 bg-gray-50 rounded-lg hover:bg-gray-100 transition">';
+                html += '<span class="text-gray-800">' + item + '</span>';
+                html += '<button onclick="supprimerDeListe(\'' + type + '\', \'' + item.replace(/'/g, "\\'") + '\');" class="text-red-600 hover:text-red-800 font-bold">🗑️</button>';
+                html += '</div>';
+            });
+            html += '</div>';
+            
+            html += '<div class="mt-4 text-sm text-gray-600">Total: ' + liste.length + ' élément(s)</div></div>';
+            
+            return html;
+        }
+
+        function renderLogs() {
+            if (!estProprietaire()) {
+                return '<div class="bg-red-50 border-l-4 border-red-500 p-6 rounded-xl">' +
+                    '<p class="text-xl font-bold text-red-800">⚠️ Accès réservé au propriétaire</p></div>';
+            }
+            
+            let html = '<h2 class="text-4xl font-extrabold text-gray-800 mb-8">📋 Logs d\'Activité</h2>';
+            
+            html += '<div class="bg-white rounded-xl shadow-lg p-6">';
+            html += '<h3 class="text-2xl font-bold mb-4 text-gray-800">Historique des Actions (200 dernières)</h3>';
+            
+            if (logsActivite.length > 0) {
+                html += '<div class="overflow-x-auto">';
+                html += '<table class="w-full">';
+                html += '<thead class="bg-gradient-to-r from-red-50 to-blue-50">';
+                html += '<tr>';
+                html += '<th class="px-4 py-3 text-left font-bold text-gray-700">Date & Heure</th>';
+                html += '<th class="px-4 py-3 text-left font-bold text-gray-700">Adresse IP</th>';
+                html += '<th class="px-4 py-3 text-left font-bold text-gray-700">Activité</th>';
+                html += '<th class="px-4 py-3 text-left font-bold text-gray-700">Utilisateur</th>';
+                html += '<th class="px-4 py-3 text-left font-bold text-gray-700">Statut</th>';
+                html += '</tr></thead>';
+                html += '<tbody>';
+                
+                logsActivite.forEach((log, index) => {
+                    const couleur = log.succes ? 'green' : 'red';
+                    const bgColor = index % 2 === 0 ? 'bg-white' : 'bg-gray-50';
+                    
+                    html += '<tr class="' + bgColor + ' border-b hover:bg-blue-50 transition">';
+                    html += '<td class="px-4 py-3 text-sm font-mono">' + new Date(log.date_heure).toLocaleString('fr-FR', {
+                        year: 'numeric',
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit'
+                    }) + '</td>';
+                    html += '<td class="px-4 py-3 font-mono text-sm text-blue-600">' + log.adresse_ip + '</td>';
+                    html += '<td class="px-4 py-3 font-semibold">' + log.activite + '</td>';
+                    html += '<td class="px-4 py-3">' + (log.utilisateur || '<span class="text-gray-400">-</span>') + '</td>';
+                    html += '<td class="px-4 py-3">';
+                    html += '<span class="badge bg-' + couleur + '-100 text-' + couleur + '-800 font-bold">';
+                    html += (log.succes ? '✅ Réussi' : '❌ Échoué');
+                    html += '</span>';
+                    if (log.details) {
+                        html += '<div class="text-xs text-gray-500 mt-1">' + log.details + '</div>';
+                    }
+                    html += '</td></tr>';
+                });
+                
+                html += '</tbody></table></div>';
+            } else {
+                html += '<div class="text-center py-12">';
+                html += '<div class="text-6xl mb-4">📭</div>';
+                html += '<p class="text-xl text-gray-500 mb-2">Aucun log enregistré</p>';
+                html += '<p class="text-gray-400">Les activités apparaîtront ici dès la prochaine connexion.</p>';
+                html += '</div>';
+            }
+            
+            html += '</div>';
+            
+            // Statistiques rapides
+            const connexionsReussies = logsActivite.filter(l => l.activite === 'CONNEXION RÉUSSIE').length;
+            const connexionsEchouees = logsActivite.filter(l => l.activite === 'CONNEXION ÉCHOUÉE').length;
+            const deconnexions = logsActivite.filter(l => l.activite === 'DÉCONNEXION').length;
+            
+            html += '<div class="grid md:grid-cols-3 gap-6 mt-8">';
+            html += '<div class="bg-gradient-to-br from-green-50 to-green-100 border-l-4 border-green-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-700 font-semibold mb-2">Connexions Réussies</p>';
+            html += '<p class="text-4xl font-extrabold text-green-700">' + connexionsReussies + '</p>';
+            html += '</div>';
+            
+            html += '<div class="bg-gradient-to-br from-red-50 to-red-100 border-l-4 border-red-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-700 font-semibold mb-2">Tentatives Échouées</p>';
+            html += '<p class="text-4xl font-extrabold text-red-700">' + connexionsEchouees + '</p>';
+            html += '</div>';
+            
+            html += '<div class="bg-gradient-to-br from-blue-50 to-blue-100 border-l-4 border-blue-500 p-6 rounded-xl shadow-lg">';
+            html += '<p class="text-gray-700 font-semibold mb-2">Déconnexions</p>';
+            html += '<p class="text-4xl font-extrabold text-blue-700">' + deconnexions + '</p>';
+            html += '</div></div>';
+            
+            return html;
+        }
+
+        function renderUtilisateurs() {
+            if (!estProprietaire()) {
+                return '<div class="bg-blue-50 border-l-4 border-blue-500 p-6 rounded-xl">' +
+                    '<div class="flex items-center mb-4"><span class="text-4xl mr-4">👤</span>' +
+                    '<div><p class="text-xl font-bold text-blue-800">Page Utilisateurs - Accès Propriétaire</p>' +
+                    '<p class="text-blue-700 mt-1">Cette section est réservée au propriétaire.</p></div></div></div>';
+            }
+
+            let html = '';
+            
+            if (utilisateurActuel.password === 'admin123') {
+                html += '<div class="mb-6 p-6 bg-red-50 border-l-4 border-red-500 rounded-xl">';
+                html += '<h3 class="text-xl font-bold text-red-800 mb-2">⚠️ ALERTE SÉCURITÉ</h3>';
+                html += '<p class="text-red-700 mb-3">Vous utilisez encore le mot de passe par défaut!</p>';
+                html += '<button onclick="openModal(\'changerMotDePasse\')" class="bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-lg font-bold transition">';
+                html += '🔑 Changer mon mot de passe maintenant</button></div>';
+            }
+            
+            html += '<div class="flex items-center justify-between mb-8">';
+            html += '<h2 class="text-4xl font-extrabold text-gray-800">Gestion des Utilisateurs</h2>';
+            html += '<button onclick="openModal(\'ajouterUtilisateur\')" class="btn-primary text-white px-8 py-4 rounded-xl font-bold text-lg shadow-lg">➕ Nouvel Utilisateur</button></div>';
+            
+            html += '<div class="bg-white rounded-xl shadow-lg overflow-hidden"><div class="overflow-x-auto"><table class="w-full">';
+            html += '<thead class="gradient-bg text-white"><tr>';
+            html += '<th class="px-6 py-4 text-left font-bold">NOM</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">USERNAME</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">MOT DE PASSE</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">RÔLE</th>';
+            html += '<th class="px-6 py-4 text-left font-bold">ACTIONS</th></tr></thead>';
+            html += '<tbody class="divide-y divide-gray-200">';
+            
+            utilisateurs.forEach((user, idx) => {
+                html += '<tr class="' + (idx % 2 === 0 ? 'bg-gray-50' : 'bg-white') + ' hover:bg-red-50 transition">';
+                html += '<td class="px-6 py-4 font-bold text-gray-800">' + user.nom + '</td>';
+                html += '<td class="px-6 py-4 text-gray-700">' + user.username + '</td>';
+                html += '<td class="px-6 py-4"><span class="font-mono bg-yellow-100 px-3 py-1 rounded text-gray-800">' + user.password + '</span> ';
+                html += '<button onclick="modifierMotDePasse(' + user.id + ', \'' + user.username + '\')" class="text-blue-600 hover:text-blue-800 font-bold text-sm ml-2">✏️ Modifier</button></td>';
+                html += '<td class="px-6 py-4">';
+                html += user.role === 'proprietaire' ? 
+                    '<span class="badge bg-gradient-to-r from-yellow-400 to-orange-500 text-white">👑 Propriétaire</span>' :
+                    '<span class="badge bg-gray-200 text-gray-800">👤 Employé</span>';
+                html += '</td>';
+                html += '<td class="px-6 py-4">';
+                if (user.id !== 1) {
+                    html += '<button onclick="supprimerUtilisateur(' + user.id + ')" class="text-red-600 hover:text-red-800 font-bold hover:underline">🗑️ Supprimer</button>';
+                } else {
+                    html += '<span class="text-gray-400">Compte protégé</span>';
+                }
+                html += '</td></tr>';
+            });
+            
+            html += '</tbody></table></div></div>';
+            
+            html += '<div class="mt-8 p-6 bg-blue-50 border-l-4 border-blue-500 rounded-xl">';
+            html += '<h3 class="text-xl font-bold text-blue-800 mb-3">📋 Règles de Permissions</h3>';
+            html += '<ul class="space-y-2 text-blue-700">';
+            html += '<li>👑 <strong>Propriétaire:</strong> Accès complet</li>';
+            html += '<li>👤 <strong>Employé:</strong> Peut créer mais pas supprimer</li>';
+            html += '<li>❌ Les <strong>Rapports</strong> sont réservés au propriétaire</li></ul></div>';
+            
+            return html;
+        }
+
+        function renderModal() {
+            if (!modalOpen) return '';
+            
+            const modals = {
+                'ajouterClient': renderModalClient(),
+                'ajouterReparation': renderModalReparation(),
+                'ajouterPiece': renderModalPiece(),
+                'ajouterCommande': renderModalCommande(),
+                'ajouterUtilisateur': renderModalUtilisateur(),
+                'changerMotDePasse': renderModalChangerMotDePasse()
+            };
+            
+            return '<div class="fixed inset-0 modal-backdrop flex items-center justify-center z-50 p-4" onclick="if(event.target === this) closeModal()">' +
+                '<div class="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto animate-slide" onclick="event.stopPropagation()">' +
+                (modals[modalOpen] || '') + '</div></div>';
+        }
+
+        function renderModalClient() {
+            return '<form onsubmit="event.preventDefault(); ajouterClient(this);" class="p-8">' +
+                '<div class="flex items-center justify-between mb-6">' +
+                '<h3 class="text-3xl font-extrabold gradient-text">Nouveau Client</h3>' +
+                '<button type="button" onclick="closeModal()" class="text-gray-400 hover:text-gray-600 text-3xl">×</button></div>' +
+                '<div class="space-y-4">' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Nom complet *</label>' +
+                '<input type="text" name="nom" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: Jean Dupont"></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Téléphone *</label>' +
+                '<input type="tel" name="telephone" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: 514-123-4567"></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Email (optionnel)</label>' +
+                '<input type="email" name="email" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: jean@example.com"></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Adresse (optionnel)</label>' +
+                '<textarea name="adresse" rows="2" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: 123 Rue Principale, Montréal"></textarea></div></div>' +
+                '<div class="flex space-x-3 mt-8">' +
+                '<button type="submit" class="flex-1 btn-primary text-white px-6 py-4 rounded-xl font-bold text-lg shadow-lg">✓ Ajouter Client</button>' +
+                '<button type="button" onclick="closeModal()" class="px-6 py-4 bg-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-300 transition">Annuler</button></div></form>';
+        }
+
+        function renderModalReparation() {
+            if (clients.length === 0) {
+                return '<div class="p-8 text-center">' +
+                    '<div class="text-6xl mb-4">⚠️</div>' +
+                    '<h3 class="text-2xl font-bold text-gray-800 mb-4">Aucun client disponible</h3>' +
+                    '<p class="text-gray-600 mb-6">Vous devez d\'abord ajouter un client avant de créer une réparation.</p>' +
+                    '<button onclick="closeModal(); changePage(\'clients\'); openModal(\'ajouterClient\')" class="btn-primary text-white px-8 py-4 rounded-xl font-bold shadow-lg">➕ Ajouter un Client</button></div>';
+            }
+            
+            const aujourdhui = new Date().toISOString().split('T')[0];
+            
+            let html = '<form onsubmit="event.preventDefault(); ajouterReparation(this);" class="p-8" id="formReparation">';
+            html += '<div class="flex items-center justify-between mb-6">';
+            html += '<h3 class="text-3xl font-extrabold gradient-text">Nouvelle Réparation</h3>';
+            html += '<button type="button" onclick="closeModal()" class="text-gray-400 hover:text-gray-600 text-3xl">×</button></div>';
+            
+            html += '<div class="space-y-4">';
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Client *</label>';
+            html += '<select name="clientId" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition">';
+            html += '<option value="">Sélectionner un client...</option>';
+            clients.forEach(c => {
+                html += '<option value="' + c.id + '">' + c.nom + '</option>';
+            });
+            html += '</select></div>';
+            
+            html += '<div class="grid grid-cols-2 gap-4">';
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Type d\'appareil *</label>';
+            html += '<select name="appareil" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition">';
+            html += '<option value="">Sélectionner...</option>';
+            TYPES_APPAREILS.forEach(type => {
+                html += '<option value="' + type + '">' + type + '</option>';
+            });
+            html += '</select></div>';
+            
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Modèle *</label>';
+            html += '<select name="modele" required onchange="updatePrixSuggere()" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition">';
+            html += '<option value="">Sélectionner...</option>';
+            MODELES.forEach(modele => {
+                html += '<option value="' + modele + '">' + modele + '</option>';
+            });
+            html += '</select></div></div>';
+            
+            html += '<div class="grid grid-cols-2 gap-4">';
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Problème *</label>';
+            html += '<select name="probleme" required onchange="updatePrixSuggere()" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition">';
+            html += '<option value="">Sélectionner un problème...</option>';
+            PROBLEMES_COURANTS.forEach(prob => {
+                html += '<option value="' + prob + '">' + prob + '</option>';
+            });
+            html += '</select></div>';
+            
+            html += '<div><label class="block text-gray-700 font-bold mb-2">IMEI (optionnel)</label>';
+            html += '<input type="text" name="imei" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: 123456789012345"></div></div>';
+            
+            html += '<div id="suggestionPrix"></div>';
+            
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Diagnostic initial</label>';
+            html += '<textarea name="diagnostic" rows="2" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Observations et tests effectués..."></textarea></div>';
+            
+            html += '<div class="grid grid-cols-2 gap-4">';
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Frais de diagnostic ($)</label>';
+            html += '<input type="number" name="fraisDiagnostic" step="0.01" min="0" value="0" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: 30.00">';
+            html += '<p class="text-xs text-gray-500 mt-1">Ces frais seront déduits du prix estimé</p></div>';
+            
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Prix estimé HT ($) *</label>';
+            html += '<input type="number" name="prix" id="prixInput" required step="0.01" min="0" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: 150.00">';
+            html += '<p class="text-xs text-gray-500 mt-1">Les frais de diagnostic seront déduits</p></div></div>';
+            
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Date d\'entrée *</label>';
+            html += '<input type="date" name="dateEntree" value="' + aujourdhui + '" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition"></div>';
+            
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Date de sortie prévue (optionnel)</label>';
+            html += '<input type="date" name="dateSortie" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition">';
+            html += '<p class="text-xs text-gray-500 mt-1">La date de sortie sera automatiquement fixée au paiement</p></div>';
+            
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Notes internes</label>';
+            html += '<textarea name="notes" rows="2" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Notes privées pour l\'équipe..."></textarea></div></div>';
+            
+            html += '<div class="flex space-x-3 mt-8">';
+            html += '<button type="submit" class="flex-1 btn-primary text-white px-6 py-4 rounded-xl font-bold text-lg shadow-lg">✓ Créer Réparation</button>';
+            html += '<button type="button" onclick="closeModal()" class="px-6 py-4 bg-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-300 transition">Annuler</button></div></form>';
+            
+            return html;
+        }
+
+        function renderModalPiece() {
+            let optionsModeles = '<option value="">Sélectionner un modèle...</option>';
+            MODELES.forEach(m => {
+                optionsModeles += '<option value="' + m + '">' + m + '</option>';
+            });
+            
+            let optionsCategories = '<option value="">Sélectionner...</option>';
+            CATEGORIES_PIECES.forEach(cat => {
+                optionsCategories += '<option value="' + cat + '">' + cat + '</option>';
+            });
+            
+            return '<form onsubmit="event.preventDefault(); ajouterPiece(this);" class="p-8" id="formPiece">' +
+                '<div class="flex items-center justify-between mb-6">' +
+                '<h3 class="text-3xl font-extrabold gradient-text">Nouvelle Pièce</h3>' +
+                '<button type="button" onclick="closeModal()" class="text-gray-400 hover:text-gray-600 text-3xl">×</button></div>' +
+                '<div class="space-y-4">' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Nom de la pièce (Modèle) *</label>' +
+                '<select name="nom" id="modeleSelect" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition">' +
+                optionsModeles +
+                '</select>' +
+                '<p class="text-xs text-gray-500 mt-1">📝 Liste synchronisée avec Paramètres → Modèles</p></div>' +
+                '<div class="bg-gradient-to-r from-blue-50 to-purple-50 border-2 border-blue-300 rounded-xl p-4">' +
+                '<p class="text-sm font-bold text-blue-800 mb-2">⚡ Génération automatique</p>' +
+                '<button type="button" onclick="const modele = document.getElementById(\'modeleSelect\').value; const fournisseur = document.getElementById(\'fournisseurInput\').value; genererToutesCategoriesPourModele(modele, fournisseur);" ' +
+                'class="w-full bg-gradient-to-r from-blue-500 to-purple-600 text-white px-4 py-3 rounded-lg font-bold hover:from-blue-600 hover:to-purple-700 transition shadow-lg">' +
+                '🪄 Créer TOUTES les catégories pour ce modèle</button>' +
+                '<p class="text-xs text-gray-600 mt-2">Crée automatiquement : Écrans, Batteries, Connecteurs, etc. (quantité et prix à 0)</p></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Catégorie *</label>' +
+                '<select name="categorie" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition">' +
+                optionsCategories +
+                '</select>' +
+                '<p class="text-xs text-gray-500 mt-1">⚙️ Gérer dans Paramètres → Catégories de pièces</p></div>' +
+                '<div class="grid grid-cols-2 gap-4">' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Quantité *</label>' +
+                '<input type="number" name="quantite" required min="0" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: 10">' +
+                '<p class="text-xs text-gray-500 mt-1">Seuil critique fixé à 1</p></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Prix ($) *</label>' +
+                '<input type="number" name="prix" required step="0.01" min="0" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: 150"></div></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Fournisseur</label>' +
+                '<input type="text" name="fournisseur" id="fournisseurInput" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: TechParts Inc"></div></div>' +
+                '<div class="flex space-x-3 mt-8">' +
+                '<button type="submit" class="flex-1 btn-primary text-white px-6 py-4 rounded-xl font-bold text-lg shadow-lg">✓ Ajouter Pièce</button>' +
+                '<button type="button" onclick="closeModal()" class="px-6 py-4 bg-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-300 transition">Annuler</button></div></form>';
+        }
+
+        function renderModalCommande() {
+            const aujourdhui = new Date().toISOString().split('T')[0];
+            const joursemaine = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+            const jourActuel = joursemaine[new Date().getDay()];
+            const numeroDefaut = 'CMD-' + Date.now();
+            
+            let html = '<form onsubmit="event.preventDefault(); ajouterCommande(this);" class="p-8">';
+            html += '<div class="flex items-center justify-between mb-6">';
+            html += '<h3 class="text-3xl font-extrabold gradient-text">Nouvelle Commande</h3>';
+            html += '<button type="button" onclick="closeModal()" class="text-gray-400 hover:text-gray-600 text-3xl">×</button></div>';
+            
+            html += '<div class="space-y-4">';
+            html += '<div><label class="block text-gray-700 font-bold mb-2">N° de Commande *</label>';
+            html += '<input type="text" name="numeroCommande" value="' + numeroDefaut + '" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: CMD-123456 ou Facture-001">';
+            html += '<p class="text-xs text-gray-500 mt-1">Modifiable selon vos besoins</p></div>';
+            
+            html += '<div class="grid grid-cols-2 gap-4">';
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Jour *</label>';
+            html += '<select name="jour" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition">';
+            joursemaine.forEach(jour => {
+                html += '<option value="' + jour + '" ' + (jour === jourActuel ? 'selected' : '') + '>' + jour + '</option>';
+            });
+            html += '</select></div>';
+            
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Date *</label>';
+            html += '<input type="date" name="date" value="' + aujourdhui + '" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition"></div></div>';
+            
+            html += '<div class="bg-blue-50 p-4 rounded-lg border-2 border-blue-200">';
+            html += '<label class="block text-gray-700 font-bold mb-2">💰 Prix Total avec Taxes (TTC) *</label>';
+            html += '<input type="number" name="prixTTC" id="prixTTC" required step="0.01" min="0" oninput="calculerDepuisTTC()" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition" placeholder="Ex: 1149.99">';
+            html += '<p class="text-sm text-blue-700 mt-2">✨ Entrez le prix total payé, les autres champs se calculeront automatiquement</p></div>';
+            
+            html += '<div class="grid grid-cols-3 gap-4">';
+            html += '<div><label class="block text-gray-700 font-bold mb-2">Prix d\'achat HT</label>';
+            html += '<input type="number" name="prixHT" id="prixHT" step="0.01" readonly class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg auto-calculated" placeholder="Calculé auto"></div>';
+            html += '<div><label class="block text-gray-700 font-bold mb-2">TPS (5%)</label>';
+            html += '<input type="number" name="tps" id="tps" step="0.01" readonly class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg auto-calculated" placeholder="Calculé auto"></div>';
+            html += '<div><label class="block text-gray-700 font-bold mb-2">TVQ (9.975%)</label>';
+            html += '<input type="number" name="tvq" id="tvq" step="0.01" readonly class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg auto-calculated" placeholder="Calculé auto"></div></div></div>';
+            
+            html += '<div class="flex space-x-3 mt-8">';
+            html += '<button type="submit" class="flex-1 btn-primary text-white px-6 py-4 rounded-xl font-bold text-lg shadow-lg">✓ Ajouter Commande</button>';
+            html += '<button type="button" onclick="closeModal()" class="px-6 py-4 bg-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-300 transition">Annuler</button></div></form>';
+            
+            return html;
+        }
+
+        function renderModalUtilisateur() {
+            return '<form onsubmit="event.preventDefault(); ajouterUtilisateur(this);" class="p-8">' +
+                '<div class="flex items-center justify-between mb-6">' +
+                '<h3 class="text-3xl font-extrabold gradient-text">Nouvel Utilisateur</h3>' +
+                '<button type="button" onclick="closeModal()" class="text-gray-400 hover:text-gray-600 text-3xl">×</button></div>' +
+                '<div class="space-y-4">' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Nom complet *</label>' +
+                '<input type="text" name="nom" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition"></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Nom d\'utilisateur *</label>' +
+                '<input type="text" name="username" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition"></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Mot de passe *</label>' +
+                '<input type="password" name="password" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition"></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Rôle *</label>' +
+                '<select name="role" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition">' +
+                '<option value="">Sélectionner...</option>' +
+                '<option value="employe">👤 Employé</option>' +
+                '<option value="proprietaire">👑 Propriétaire</option>' +
+                '</select></div></div>' +
+                '<div class="flex space-x-3 mt-8">' +
+                '<button type="submit" class="flex-1 btn-primary text-white px-6 py-4 rounded-xl font-bold text-lg shadow-lg">✓ Créer Utilisateur</button>' +
+                '<button type="button" onclick="closeModal()" class="px-6 py-4 bg-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-300 transition">Annuler</button></div></form>';
+        }
+
+        function renderModalChangerMotDePasse() {
+            return '<form onsubmit="event.preventDefault(); changerMotDePasse(this);" class="p-8">' +
+                '<div class="flex items-center justify-between mb-6">' +
+                '<h3 class="text-3xl font-extrabold gradient-text">Changer mon mot de passe</h3>' +
+                '<button type="button" onclick="closeModal()" class="text-gray-400 hover:text-gray-600 text-3xl">×</button></div>' +
+                '<div class="space-y-4">' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Ancien mot de passe *</label>' +
+                '<input type="password" name="ancienPassword" required class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition"></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Nouveau mot de passe *</label>' +
+                '<input type="password" name="nouveauPassword" required minlength="6" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition"></div>' +
+                '<div><label class="block text-gray-700 font-bold mb-2">Confirmer *</label>' +
+                '<input type="password" name="confirmPassword" required minlength="6" class="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:ring-4 focus:ring-red-300 focus:border-red-500 transition"></div></div>' +
+                '<div class="flex space-x-3 mt-8">' +
+                '<button type="submit" class="flex-1 btn-primary text-white px-6 py-4 rounded-xl font-bold text-lg shadow-lg">✓ Changer le mot de passe</button>' +
+                '<button type="button" onclick="closeModal()" class="px-6 py-4 bg-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-300 transition">Annuler</button></div></form>';
+        }
+
+        // ========== EXPORTS GLOBAUX ==========
+        window.changePage = changePage;
+        window.openModal = openModal;
+        window.closeModal = closeModal;
+        window.ajouterClient = ajouterClient;
+        window.supprimerClient = supprimerClient;
+        window.voirReparationsClient = voirReparationsClient;
+        window.ajouterReparation = ajouterReparation;
+        window.changerStatut = changerStatut;
+        window.marquerPaye = marquerPaye;
+        window.supprimerReparation = supprimerReparation;
+        window.ajouterPiece = ajouterPiece;
+        window.genererToutesCategoriesPourModele = genererToutesCategoriesPourModele;
+        window.genererCategoriesPourTousModeles = genererCategoriesPourTousModeles;
+        window.modifierQuantite = modifierQuantite;
+        window.modifierPrix = modifierPrix;
+        window.supprimerPiece = supprimerPiece;
+        window.ajouterCommande = ajouterCommande;
+        window.supprimerCommande = supprimerCommande;
+        window.calculerDepuisTTC = calculerDepuisTTC;
+        window.ajouterUtilisateur = ajouterUtilisateur;
+        window.supprimerUtilisateur = supprimerUtilisateur;
+        window.modifierMotDePasse = modifierMotDePasse;
+        window.changerMotDePasse = changerMotDePasse;
+        window.ajouterDansListe = ajouterDansListe;
+        window.supprimerDeListe = supprimerDeListe;
+        window.importerFichier = importerFichier;
+        window.suggerePrix = suggerePrix;
+        window.updatePrixSuggere = updatePrixSuggere;
+        window.imprimerFacture = imprimerFacture;
+        window.imprimerTicket = imprimerTicket;
+        window.calculerTaxes = calculerTaxes;
+        window.handleLogin = handleLogin;
+        
+        // ========== INITIALISATION ==========
+        window.onload = async () => {
+            const autoLogged = await autoLogin();
+            if (!autoLogged) render();
+        };
+    </script>
+</body>
+</html>
+
+
